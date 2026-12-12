@@ -1,6 +1,46 @@
 # Changelog
 
-## Unreleased
+## v3.0.0 — 2026-12-04
+
+- Added a **Multi-Channel Command Center** (`ChannelWorkspaceManager`, `/api/workspaces/*`, `x-workspace-id` request/background-job routing via `AsyncLocalStorage`): physically isolated per-channel SQLite databases, owner-only (`0600`) credential and OAuth stores, asset directories, fail-closed approval/readiness/budget gates, and non-shared learning evidence
+- Losslessly adopts existing single-channel data (`data/youtube_automation.db` and `config/`) as the `default` workspace while preserving interrupted generation checkpoints, resumable runs, and idempotent publish schedules
+- Added a topbar **Channel Switcher** (per-tab `sessionStorage` safety), a **Multi-channel** portfolio overview with cross-channel comparison and per-channel automation pause/resume, and safe workspace archiving
+- Added **Broadcast Audio Mastering** (`loudnorm=I=-14:TP=-1.5:LRA=11` EBU R128 / YouTube `-14 LUFS` target) across long-form assembly, auto-ducked background music mixes, vertical Shorts rendering, and 10-language dubbed MP4 exports
+- Added a spoken-only **Pronunciation Lexicon** (`term = spoken pronunciation`) applied before TTS synthesis without altering visible `.ass`/`.srt` captions or scripts, while protecting channel/brand nouns across 10-language translations
+- Added ordered multi-provider **TTS fallback** (`ElevenLabs → Gemini → OpenAI → Kokoro Local → Edge-TTS → Piper` with explicit provider/voice overrides), added actionable remediation ahead of OpenAI's January 2027 legacy HTTP TTS retirement, and removed the dead Azure Speech capability false positive
+- Surfaced studio media controls in **Channel setup** (AI text model override, TTS provider and voice, default caption style, local motion effect, stock B-roll toggle, background music path & ducking volume, `-14 LUFS` loudness toggle, and pronunciation lexicon)
+- Added real-time **Server-Sent Events** (`GET /api/events`) for instant job stage, notification, and portfolio updates in the dashboard with automatic polling fallback
+- Shipped **Content Opportunity Radar (Outlier Finder)** (`2.5x–10x` competitor outlier multipliers, audience-request mining, transparent evidence scoring, and approval-gated Operator planning) and **Localization & Dubbing Studio** (10 languages, scene-aligned `.srt`/`.ass` captions, zero-extra-video-spend dubbed MP4s, separate per-language approval, and YouTube metadata/caption publishing)
+- Shipped **Kinetic Captions** (`kinetic-pop`, `karaoke-bold`, `clean-bottom`, `classic-srt`), **Ken Burns** `zoompan` motion + `xfade` transitions, free **Pexels & Pixabay** stock B-roll with Evidence Desk license provenance, and `sidechaincompress` auto-ducked music beds
+- Shipped the **100% Free Local Stack** (**Ollama**, **LM Studio / vLLM**, **Kokoro**, **Edge-TTS**, **Piper**), **Local Studio Mode** (fixed startup without YouTube OAuth), **Interactive Demo Sandbox** (`npm run demo`), `Dockerfile` + loopback-safe `docker-compose.yml`, `npx youtube-automation-agent` CLI, JSON-RPC 2.0 **MCP Server** (`mcp/server.js`), **URL / GitHub Repo Ingest**, **5 Viral Channel Recipes**, **YouTube Feed Simulator**, **1200×630 SVG Run Receipts**, and **Multi-Platform Export Packs**
+- Enforced `API_KEY` fail-closed protection on non-loopback mutating requests, updated ESLint ignores, and removed four unused runtime dependencies (`microsoft-cognitiveservices-speech-sdk`, `@google-cloud/local-auth`, `form-data`, `moment`)
+
+## v2.12.0 — 2026-11-19
+
+- Refreshed provider defaults and selectors to the latest November 2026 models: Google Gemini 4 Hydrogen (default, free tier) plus Gemini 4 Neon and Carbon, OpenAI GPT-6.2 Sol (with GPT-6.2 Astra, GPT-6.1 Terra, and GPT-6 Luna), Anthropic Claude Fable 5.2 and Sonnet 5.5 via OpenRouter, Kimi K3.1 Pro, MiMo V2.6 (with ultraspeed), GLM-5.3 Prime/Flash, DeepSeek V4.1 Flash/V4 Pro, MiniMax M3.1 Flash, ElevenLabs Eleven v4 TTS, OpenAI GPT Image 2.6 Flare/Sunburst, Google Gemini Omni 1.2 Flash (up to 15s), Kling 4.0 (up to 30s), and Alibaba Wan 3.0 (`wan3.0-video`, up to 30s)
+- Fixed `AITextService` ignoring `credentials.openai` saved by `npm run walkthrough` and `npm run credentials:setup`, and added optional `AI_MODEL`, `GEMINI_MODEL`, `OPENAI_MODEL`, and `OPENAI_IMAGE_MODEL` environment overrides
+- Fixed `WanProvider` ignoring `WAN_VIDEO_MODEL` and added a test keeping `docs/providers.md` synced with runtime model defaults
+- Added DeepSeek (`DEEPSEEK_API_KEY`) and MiniMax M3 text (`MINIMAX_TEXT_API_KEY`) as text providers; the existing `MINIMAX_API_KEY` still only enables MiniMax H3 video
+- Moved Gemini narration to `gemini-3.8-flash-tts` ahead of Google's shutdown of the preview models
+- Gemini 4 models no longer receive the ignored `temperature` parameter
+- Fixed slideshow videos showing a hard-coded "Ethereal Dreamscript" subtitle, a "New content daily at 2:00 PM" end card, and "Content coming soon..." on every chapter; chapter slides now show the script's lines, and generated images are shown at full strength under a light scrim instead of 30% opacity
+- When AI thumbnail generation falls back to a placeholder, productions now keep the designer's real thumbnail; a remaining placeholder no longer passes the thumbnail check or appears as a broken image in Review Studio
+- Removed ambient dashboard motion, fixed doubled mobile/icon-rail nav labels, and exposed the live package version from `/health` and `/api/dashboard`
+- Upgraded sharp to 0.34 so its WebAssembly build loads on platforms without a native binary, such as Android/Termux (requires Node.js 18.17+)
+- Rewrote the README with dashboard screenshots, moved deep reference guides to `docs/` (`providers.md`, `features.md`, `api.md`, `troubleshooting.md`), and corrected the provider list
+
+## v2.11.0 — 2026-10-13
+
+- Fixed the readiness text probe failing on thinking Gemini models (`gemini-3.7-flash`, `gemini-3.1-pro-preview`): the probe budget now leaves room for thoughts, and a Gemini response that runs out of tokens before writing text is retried once with a larger budget (#63)
+- Image generation failures now show the provider's actual error and a concrete fix (billing, invalid key, unavailable model, region) instead of a bare "failed:" line, including when `NODE_ENV=production` (#65)
+- Image generation now falls back to Gemini when OpenAI image generation fails (and the other way round) instead of dropping straight to simulated visuals (#65)
+- Added a whole-channel YouTube snapshot to Analytics (lifetime subscribers, views, and videos, plus 28-day views, watch hours, and subscriber change) that covers videos published outside Lumen and reports a disabled YouTube Analytics API instead of showing zeroes (#66)
+- The dashboard server now listens on `127.0.0.1` by default; set `HOST=0.0.0.0` (with `API_KEY`) for network access (#66)
+- Credential and OAuth token files are now written owner-only (`0600`), and FFmpeg inputs for looped provider clips are bounded to their timeline slot (#66)
+- Bundled the DarkzSEO-compatible content audit so the preflight no longer depends on the unpublished 1.4 Python package; external 1.4+ checkouts remain opt-in through `DARKZSEO_PATH`
+- Fixed regenerated narration timing, CTA metadata and template-placeholder speech leaks, configured visual-style propagation, and null manual strategy contexts
+- Added explicit reschedule, publish-now, and delete-schedule controls while keeping generated content when a schedule is removed
+- Fixed YouTube OAuth to use the configured loopback redirect URI instead of generating a mismatched callback
 
 ## v2.10.0 — 2026-08-24
 

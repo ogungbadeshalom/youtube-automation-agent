@@ -6,11 +6,21 @@ const chalk = require('chalk');
 const { Logger } = require('./logger');
 const { PROVIDERS, GEMINI_MODELS, GEMINI_DEFAULT_MODEL } = require('./ai-text-service');
 
+// API keys and OAuth tokens are owner-only (0600). writeFile's mode applies only
+// when the file is created, so files written by older versions are tightened too.
+async function writePrivateFile(filePath, contents) {
+  await fs.writeFile(filePath, contents, { mode: 0o600 });
+  await fs.chmod(filePath, 0o600).catch(() => {});
+}
+
 class CredentialManager {
-  constructor() {
+  constructor(options = {}) {
     this.logger = new Logger('CredentialManager');
-    this.credentialsPath = path.join(__dirname, '..', 'config', 'credentials.json');
-    this.tokensPath = path.join(__dirname, '..', 'config', 'tokens.json');
+    this.workspaceId = options.workspaceId || 'default';
+    this.credentialsPath = options.credentialsPath || path.join(__dirname, '..', 'config', 'credentials.json');
+    this.tokensPath = options.tokensPath || path.join(__dirname, '..', 'config', 'tokens.json');
+    this.allowEnvFallback = options.allowEnvFallback !== false;
+    this.quiet = Boolean(options.quiet);
     this.credentials = {};
     this.tokens = {};
   }
@@ -46,12 +56,12 @@ class CredentialManager {
 
   async saveCredentials() {
     await fs.mkdir(path.dirname(this.credentialsPath), { recursive: true });
-    await fs.writeFile(this.credentialsPath, JSON.stringify(this.credentials, null, 2));
+    await writePrivateFile(this.credentialsPath, JSON.stringify(this.credentials, null, 2));
   }
 
   async saveTokens() {
     await fs.mkdir(path.dirname(this.tokensPath), { recursive: true });
-    await fs.writeFile(this.tokensPath, JSON.stringify(this.tokens, null, 2));
+    await writePrivateFile(this.tokensPath, JSON.stringify(this.tokens, null, 2));
   }
 
   // YouTube API Authentication
@@ -346,6 +356,68 @@ class CredentialManager {
     console.log(chalk.green('GLM credentials configured successfully!'));
   }
 
+  // DeepSeek Setup
+  async setupDeepSeekCredentials() {
+    console.log(chalk.cyan('\nDeepSeek Setup'));
+    console.log(chalk.gray('Get your API key from: https://platform.deepseek.com/api_keys'));
+
+    const answers = await inquirer.prompt([
+      {
+        type: 'password',
+        name: 'apiKey',
+        message: 'Enter your DeepSeek API Key:',
+        validate: input => input.length > 0 || 'API key is required'
+      },
+      {
+        type: 'list',
+        name: 'model',
+        message: 'Select model:',
+        choices: [...PROVIDERS.deepseek.models],
+        default: PROVIDERS.deepseek.defaultModel
+      }
+    ]);
+
+    this.credentials.aiProvider = {
+      provider: 'deepseek',
+      apiKey: answers.apiKey,
+      model: answers.model
+    };
+
+    await this.saveCredentials();
+    console.log(chalk.green('DeepSeek credentials configured successfully!'));
+  }
+
+  // MiniMax (text) Setup
+  async setupMiniMaxCredentials() {
+    console.log(chalk.cyan('\nMiniMax Setup'));
+    console.log(chalk.gray('Get your API key from: https://platform.minimax.io/user-center/basic-information/interface-key'));
+
+    const answers = await inquirer.prompt([
+      {
+        type: 'password',
+        name: 'apiKey',
+        message: 'Enter your MiniMax API Key:',
+        validate: input => input.length > 0 || 'API key is required'
+      },
+      {
+        type: 'list',
+        name: 'model',
+        message: 'Select model:',
+        choices: [...PROVIDERS.minimax.models],
+        default: PROVIDERS.minimax.defaultModel
+      }
+    ]);
+
+    this.credentials.aiProvider = {
+      provider: 'minimax',
+      apiKey: answers.apiKey,
+      model: answers.model
+    };
+
+    await this.saveCredentials();
+    console.log(chalk.green('MiniMax credentials configured successfully!'));
+  }
+
   // Azure Speech Services (TTS)
   async setupAzureSpeechCredentials() {
     console.log(chalk.cyan('\n🎙️  Azure Speech Services Setup'));
@@ -513,13 +585,58 @@ class CredentialManager {
   }
   // Validation methods
   hasAITextProvider() {
-    if (this.credentials.openai?.apiKey || this.credentials.gemini?.apiKey || this.credentials.aiProvider?.apiKey) {
+    if (
+      this.credentials.openai?.apiKey ||
+      this.credentials.gemini?.apiKey ||
+      this.credentials.aiProvider?.apiKey ||
+      (this.credentials.aiProvider?.provider && PROVIDERS[this.credentials.aiProvider.provider]?.local)
+    ) {
       return true;
     }
 
+    if (!this.allowEnvFallback) {
+      return false;
+    }
+
     // Environment-variable based configuration (see utils/ai-text-service.js)
-    const envKeys = [...Object.values(PROVIDERS).map(p => p.envKey), 'GEMINI_API_KEY'];
+    const envKeys = [
+      ...Object.values(PROVIDERS).map(p => p.envKey),
+      ...Object.values(PROVIDERS).map(p => p.baseURLEnvKey).filter(Boolean),
+      'GEMINI_API_KEY'
+    ];
     return envKeys.some(key => process.env[key]);
+  }
+
+  hasLocalTTSProvider() {
+    if (this.credentials.localTts?.baseURL || this.credentials.edgeTts?.voice || this.credentials.piper?.modelPath) {
+      return true;
+    }
+    if (!this.allowEnvFallback) return false;
+    return Boolean(
+      process.env.KOKORO_TTS_URL ||
+      process.env.LOCAL_TTS_URL ||
+      process.env.EDGE_TTS_VOICE ||
+      process.env.PIPER_MODEL_PATH
+    );
+  }
+
+  getSafeCredentialSummary() {
+    return {
+      workspaceId: this.workspaceId,
+      youtubeConfigured: Boolean(this.credentials.youtube?.client_id),
+      youtubeAuthenticated: Boolean(this.credentials.youtube && this.tokens.youtube),
+      dedicatedAIProvider: Boolean(
+        this.credentials.openai?.apiKey ||
+        this.credentials.gemini?.apiKey ||
+        this.credentials.aiProvider?.provider
+      ),
+      effectiveAIProvider: this.hasAITextProvider(),
+      allowEnvFallback: this.allowEnvFallback
+    };
+  }
+
+  hasLocalGenerationReady() {
+    return this.hasAITextProvider();
   }
 
   getMissingCredentials() {
@@ -530,7 +647,7 @@ class CredentialManager {
     }
 
     if (!this.hasAITextProvider()) {
-      missing.push('an AI provider (OpenAI, Gemini, OpenRouter, Kimi, MiMo, or GLM)');
+      missing.push('an AI provider (OpenAI, Gemini, OpenRouter, Kimi, MiMo, GLM, DeepSeek, MiniMax, Ollama, or Local LLM)');
     }
 
     return missing;
@@ -547,14 +664,18 @@ class CredentialManager {
     const missing = this.getMissingCredentials();
 
     if (missing.length > 0) {
-      console.log(chalk.yellow(`\n⚠️  Missing credentials for: ${missing.join(', ')}`));
-      console.log(chalk.gray('Any one AI provider is enough — run: npm run credentials:setup'));
+      if (!this.quiet) {
+        console.log(chalk.yellow(`\n⚠️  Missing credentials for: ${missing.join(', ')}`));
+        console.log(chalk.gray('Any one AI provider is enough — run: npm run credentials:setup'));
+      }
       return false;
     }
 
     // Validate YouTube tokens
     if (!this.tokens.youtube) {
-      console.log(chalk.yellow('\n⚠️  YouTube authentication required'));
+      if (!this.quiet) {
+        console.log(chalk.yellow('\n⚠️  YouTube authentication required'));
+      }
       return false;
     }
 
@@ -634,12 +755,16 @@ class CredentialManager {
         name: 'service',
         message: 'Select your preferred AI service:',
         choices: [
-          { name: 'OpenAI (GPT-5.6)', value: 'openai' },
-          { name: 'Google Gemini (Gemini 3.7)', value: 'gemini' },
+          { name: 'OpenAI (GPT-6.2 Sol)', value: 'openai' },
+          { name: 'Google Gemini (Gemini 4 Hydrogen)', value: 'gemini' },
           { name: 'OpenRouter (400+ models, one API key)', value: 'openrouter' },
-          { name: 'Kimi (Moonshot AI — K3)', value: 'kimi' },
-          { name: 'MiMo (Xiaomi — V2.5 Pro)', value: 'mimo' },
+          { name: 'Kimi (Moonshot AI — K3.1 Pro)', value: 'kimi' },
+          { name: 'MiMo (Xiaomi — V2.6 Pro)', value: 'mimo' },
           { name: 'GLM (Zhipu AI — GLM-5.3)', value: 'glm' },
+          { name: 'DeepSeek (V4.1 Flash)', value: 'deepseek' },
+          { name: 'MiniMax (M3.1 Flash)', value: 'minimax' },
+          { name: 'Ollama (100% Local & Free)', value: 'ollama' },
+          { name: 'Local OpenAI-Compatible (LM Studio / vLLM)', value: 'local_llm' },
         ]
       }
     ]);
@@ -651,7 +776,63 @@ class CredentialManager {
       case 'kimi': return await this.setupKimiCredentials();
       case 'mimo': return await this.setupMiMoCredentials();
       case 'glm': return await this.setupGLMCredentials();
+      case 'deepseek': return await this.setupDeepSeekCredentials();
+      case 'minimax': return await this.setupMiniMaxCredentials();
+      case 'ollama': return await this.setupOllamaCredentials();
+      case 'local_llm': return await this.setupLocalLLMCredentials();
     }
+  }
+
+  async setupOllamaCredentials() {
+    console.log(chalk.cyan('\n🦙 Ollama Local Setup (No API key required)'));
+    const answers = await inquirer.prompt([
+      {
+        type: 'input',
+        name: 'baseURL',
+        message: 'Ollama OpenAI-compatible base URL:',
+        default: process.env.OLLAMA_BASE_URL || PROVIDERS.ollama.baseURL
+      },
+      {
+        type: 'input',
+        name: 'model',
+        message: 'Model name (e.g., llama3.3, qwen2.5:14b, gemma3):',
+        default: process.env.OLLAMA_MODEL || PROVIDERS.ollama.defaultModel
+      }
+    ]);
+    this.credentials.aiProvider = {
+      provider: 'ollama',
+      apiKey: 'ollama',
+      baseURL: answers.baseURL.trim(),
+      model: answers.model.trim()
+    };
+    await this.saveCredentials();
+    console.log(chalk.green('✅ Ollama local provider configured successfully!'));
+  }
+
+  async setupLocalLLMCredentials() {
+    console.log(chalk.cyan('\n🖥️  Local OpenAI-Compatible LLM Setup (LM Studio / vLLM)'));
+    const answers = await inquirer.prompt([
+      {
+        type: 'input',
+        name: 'baseURL',
+        message: 'Local server base URL:',
+        default: process.env.LOCAL_LLM_BASE_URL || PROVIDERS.local_llm.baseURL
+      },
+      {
+        type: 'input',
+        name: 'model',
+        message: 'Model ID served by your local endpoint:',
+        default: process.env.LOCAL_LLM_MODEL || PROVIDERS.local_llm.defaultModel
+      }
+    ]);
+    this.credentials.aiProvider = {
+      provider: 'local_llm',
+      apiKey: 'local-llm',
+      baseURL: answers.baseURL.trim(),
+      model: answers.model.trim()
+    };
+    await this.saveCredentials();
+    console.log(chalk.green('✅ Local LLM provider configured successfully!'));
   }
 
   async setupTTSService() {

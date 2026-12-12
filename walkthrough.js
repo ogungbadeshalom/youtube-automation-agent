@@ -61,7 +61,7 @@ const AI_PROVIDER_GUIDE = {
       'Create a key and copy it'
     ],
     models: [...PROVIDERS.openrouter.models],
-    defaultModel: 'google/gemini-3.7-flash',
+    defaultModel: PROVIDERS.openrouter.defaultModel,
     covers: 'scripts only (add a Gemini or OpenAI key for images/voice)',
     save(credentials, apiKey, model) {
       credentials.aiProvider = { provider: 'openrouter', apiKey, model };
@@ -69,7 +69,7 @@ const AI_PROVIDER_GUIDE = {
     validationCreds: (apiKey, model) => ({ aiProvider: { provider: 'openrouter', apiKey, model } })
   },
   kimi: {
-    label: 'Kimi (Moonshot AI) — K3 and K2 family text models',
+    label: 'Kimi (Moonshot AI) — K3.1 Pro and K3 family text models',
     keyUrl: 'https://platform.kimi.ai',
     keyHint: 'from the Moonshot platform console',
     instructions: ['Create an account', 'Open the API keys page and create a key'],
@@ -106,6 +106,85 @@ const AI_PROVIDER_GUIDE = {
       credentials.aiProvider = { provider: 'glm', apiKey, model };
     },
     validationCreds: (apiKey, model) => ({ aiProvider: { provider: 'glm', apiKey, model } })
+  },
+  deepseek: {
+    label: 'DeepSeek — low-cost V4.1 Flash and V4 Pro text models',
+    keyUrl: 'https://platform.deepseek.com/api_keys',
+    keyHint: 'starts with "sk-"',
+    instructions: ['Create an account and add credit', 'Create an API key and copy it'],
+    models: [...PROVIDERS.deepseek.models],
+    defaultModel: PROVIDERS.deepseek.defaultModel,
+    covers: 'scripts only (add a Gemini or OpenAI key for images/voice)',
+    save(credentials, apiKey, model) {
+      credentials.aiProvider = { provider: 'deepseek', apiKey, model };
+    },
+    validationCreds: (apiKey, model) => ({ aiProvider: { provider: 'deepseek', apiKey, model } })
+  },
+  minimax: {
+    label: 'MiniMax — M3 family text models',
+    keyUrl: 'https://platform.minimax.io/user-center/basic-information/interface-key',
+    keyHint: 'from the MiniMax platform console',
+    instructions: ['Create an account', 'Open Interface Key and create a key'],
+    models: [...PROVIDERS.minimax.models],
+    defaultModel: PROVIDERS.minimax.defaultModel,
+    covers: 'scripts only (add a Gemini or OpenAI key for images/voice)',
+    save(credentials, apiKey, model) {
+      credentials.aiProvider = { provider: 'minimax', apiKey, model };
+    },
+    validationCreds: (apiKey, model) => ({ aiProvider: { provider: 'minimax', apiKey, model } })
+  },
+  ollama: {
+    label: 'Ollama (100% Local & Free) — run Llama, Qwen, Gemma, or Mistral on your own machine',
+    keyUrl: 'https://ollama.com/download',
+    keyHint: 'local server URL or "ollama" (no API key needed)',
+    instructions: [
+      'Install Ollama from https://ollama.com/download',
+      'Run: ollama pull llama3.3',
+      'Press enter or enter "ollama" — no cloud API key required'
+    ],
+    models: [...PROVIDERS.ollama.models],
+    defaultModel: PROVIDERS.ollama.defaultModel,
+    covers: '100% local scripts ($0/mo — pair with Kokoro/Edge-TTS + Pexels for a zero-cost stack)',
+    save(credentials, apiKey, model) {
+      const baseURL = /^https?:\/\//i.test(String(apiKey || '').trim())
+        ? String(apiKey).trim()
+        : (process.env.OLLAMA_BASE_URL || PROVIDERS.ollama.baseURL);
+      credentials.aiProvider = { provider: 'ollama', apiKey: 'ollama', baseURL, model };
+    },
+    validationCreds: (apiKey, model) => ({
+      aiProvider: {
+        provider: 'ollama',
+        apiKey: 'ollama',
+        baseURL: /^https?:\/\//i.test(String(apiKey || '').trim()) ? String(apiKey).trim() : PROVIDERS.ollama.baseURL,
+        model
+      }
+    })
+  },
+  local_llm: {
+    label: 'Local OpenAI-Compatible (LM Studio / vLLM / llama.cpp) — $0 local inference',
+    keyUrl: 'https://lmstudio.ai',
+    keyHint: 'server URL like http://127.0.0.1:1234/v1',
+    instructions: [
+      'Start LM Studio, vLLM, or llama.cpp OpenAI-compatible server',
+      'Paste the base URL (default: http://127.0.0.1:1234/v1)'
+    ],
+    models: [...PROVIDERS.local_llm.models],
+    defaultModel: PROVIDERS.local_llm.defaultModel,
+    covers: '100% local scripts via any OpenAI-compatible endpoint',
+    save(credentials, apiKey, model) {
+      const baseURL = /^https?:\/\//i.test(String(apiKey || '').trim())
+        ? String(apiKey).trim()
+        : (process.env.LOCAL_LLM_BASE_URL || PROVIDERS.local_llm.baseURL);
+      credentials.aiProvider = { provider: 'local_llm', apiKey: 'local-llm', baseURL, model };
+    },
+    validationCreds: (apiKey, model) => ({
+      aiProvider: {
+        provider: 'local_llm',
+        apiKey: 'local-llm',
+        baseURL: /^https?:\/\//i.test(String(apiKey || '').trim()) ? String(apiKey).trim() : PROVIDERS.local_llm.baseURL,
+        model
+      }
+    })
   }
 };
 
@@ -128,20 +207,20 @@ const VIDEO_PROVIDER_GUIDE = {
     save(credentials, value) { credentials.minimax = { apiKey: value }; }
   },
   google_omni: {
-    label: 'Google Gemini Omni Flash — fast conversational video generation',
+    label: 'Google Gemini Omni 1.2 Flash — fast conversational video up to 15s',
     keyUrl: 'https://aistudio.google.com/apikey',
     credentialName: 'Gemini API key',
     save(credentials, value) { credentials.gemini = { ...(credentials.gemini || {}), apiKey: value }; }
   },
   kling: {
-    label: 'Kuaishou Kling 3.0 Omni — storyboards and character performance',
+    label: 'Kuaishou Kling 4.0 — cinematic 30s storyboards and character performance',
     keyUrl: 'https://kling.ai/global/dev',
     credentialName: 'Kling access key',
     secretName: 'Kling secret key',
     save(credentials, value, secret) { credentials.kling = { accessKey: value, secretKey: secret }; }
   },
   wan: {
-    label: 'Alibaba Wan 2.7 — efficient multimodal and continuation workflows',
+    label: 'Alibaba Wan 3.0 — unified multimodal and continuation workflows up to 30s',
     keyUrl: 'https://modelstudio.console.alibabacloud.com/',
     credentialName: 'DashScope API key',
     save(credentials, value) { credentials.wan = { apiKey: value }; }
@@ -330,7 +409,7 @@ class SetupWalkthrough {
 
     try {
       const service = new AITextService(guide.validationCreds(apiKey, model));
-      const reply = await service.generateText('Reply with the single word OK.', { maxTokens: 20, temperature: 0 });
+      const reply = await service.generateText('Reply with the single word OK.', { maxTokens: 256, temperature: 0 });
       return typeof reply === 'string' && reply.length > 0;
     } catch (error) {
       console.log(chalk.red(`  ✗ ${error.message}`));
@@ -353,7 +432,7 @@ class SetupWalkthrough {
     const { providerId } = await inquirer.prompt([{
       type: 'list',
       name: 'providerId',
-      message: 'Which video provider should Lumen use?',
+      message: 'Which video provider should YouTube Automation Agent use?',
       choices: Object.entries(VIDEO_PROVIDER_GUIDE).map(([value, guide]) => ({ name: guide.label, value }))
     }]);
     const guide = VIDEO_PROVIDER_GUIDE[providerId];
@@ -456,7 +535,7 @@ class SetupWalkthrough {
     this.cm.credentials.youtube = {
       client_id: answers.clientId.trim(),
       client_secret: (answers.clientSecret || '').trim(),
-      redirect_uris: ['http://localhost:8080/oauth2callback']
+      redirect_uris: ['http://127.0.0.1']
     };
     await this.cm.saveCredentials();
 

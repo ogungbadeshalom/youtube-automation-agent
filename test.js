@@ -7,6 +7,8 @@ const chalk = require('chalk');
 const path = require('path');
 const { ProductionReadinessService } = require('./utils/production-readiness-service');
 const { normalizeTags, validateYouTubeMetadata } = require('./utils/youtube-metadata-validator');
+const { getPolishAndAudioSuites } = require('./tests/polish-and-audio.test');
+const { getMultiChannelSuites } = require('./tests/multi-channel-workspaces.test');
 
 class SystemTest {
   constructor() {
@@ -37,6 +39,9 @@ class SystemTest {
       { name: 'Shorts Repurposing Studio', test: () => this.testShortsRepurposingStudio() },
       { name: 'Research and Provenance Desk', test: () => this.testProvenanceDesk() },
       { name: 'DarkzSEO Discoverability Preflight', test: () => this.testDiscoverabilityPreflight() },
+      { name: 'Open Issue Regressions', test: () => this.testOpenIssueRegressions() },
+      { name: 'Reported Issue Fixes (#63, #65, #66)', test: () => this.testReportedIssueFixes() },
+      { name: 'Reported Discussion Fixes (#31, #73, #74)', test: () => this.testReportedDiscussionFixes() },
       { name: 'Resumable Generation Checkpoints', test: () => this.testResumableGenerationCheckpoints() },
       { name: 'API Validation and Security', test: () => this.testAPIValidationAndSecurity() },
       { name: 'Publishing Safety', test: () => this.testPublishingSafety() },
@@ -45,6 +50,7 @@ class SystemTest {
       { name: 'Placeholder Scheduling Guard', test: () => this.testPlaceholderSchedulingGuard() },
       { name: 'FFmpeg Resolution', test: () => this.testFFmpegResolution() },
       { name: 'Gemini Media Provider Selection', test: () => this.testGeminiMediaProvider() },
+      { name: 'Slideshow Duration Selection', test: () => this.testSlideshowDurationSelection() },
       { name: 'Slideshow Renderer', test: () => this.testSlideshowRenderer() },
       { name: 'Evergreen Template Topics', test: () => this.testEvergreenTopics() },
       { name: 'Walkthrough Module', test: () => this.testWalkthroughModule() },
@@ -63,7 +69,17 @@ class SystemTest {
       { name: 'Reply Approval and Posting', test: () => this.testReplyApprovalAndPosting() },
       { name: 'Engagement AI Provider Wiring', test: () => this.testEngagementAIProviderWiring() },
       { name: 'Engagement Sync Schedule', test: () => this.testEngagementSyncSchedule() },
-      { name: 'Growth Experiment Refresh Schedule', test: () => this.testGrowthExperimentRefreshSchedule() }
+      { name: 'Growth Experiment Refresh Schedule', test: () => this.testGrowthExperimentRefreshSchedule() },
+      { name: 'Kinetic Captions, Ken Burns & Auto-Ducked BGM', test: () => this.testKineticCaptionsAndMotion() },
+      { name: 'Stock B-Roll & Channel Recipes', test: () => this.testStockBRollAndRecipes() },
+      { name: 'Local LLM (Ollama/LM Studio) & Local TTS', test: () => this.testLocalStackProviders() },
+      { name: 'URL/GitHub Ingest & Multi-Platform Export Pack', test: () => this.testSourceIngestAndExportPack() },
+      { name: 'MCP Server Protocol & Tools', test: () => this.testMCPServer() },
+      { name: 'Content Opportunity Radar (Outlier Finder)', test: () => this.testOpportunityRadar() },
+      { name: 'Localization & Dubbing Studio', test: () => this.testLocalizationDubbingStudio() },
+      { name: 'Feed Simulator, Run Receipts, CLI & Demo Mode', test: () => this.testFeedSimulatorReceiptsAndDemo() },
+      ...getPolishAndAudioSuites(),
+      ...getMultiChannelSuites()
     ];
 
     let passed = 0;
@@ -1146,7 +1162,7 @@ class SystemTest {
         post: async (_url, body) => { klingBody = body; return { data: { data: { task_id: 'kling-task' } } }; }
       } });
       const klingTask = await kling.createTask({ prompt: 'Kling scene', duration: 8, aspectRatio: '16:9' });
-      if (klingTask.externalTaskId !== 'kling-task' || klingBody.model_name !== 'kling-v3-omni' || klingBody.sound !== 'off') {
+      if (klingTask.externalTaskId !== 'kling-task' || klingBody.model_name !== 'kling-v4-0' || klingBody.sound !== 'off') {
         throw new Error('Kling adapter did not submit the expected task');
       }
 
@@ -1155,8 +1171,17 @@ class SystemTest {
         post: async (_url, body) => { wanBody = body; return { data: { output: { task_id: 'wan-task' } } }; }
       } });
       const wanTask = await wan.createTask({ prompt: 'Wan scene', duration: 10, resolution: '720p', aspectRatio: '16:9' });
-      if (wanTask.externalTaskId !== 'wan-task' || wanBody.model !== 'wan2.7-t2v-2026-06-12' || wanBody.parameters.resolution !== '720P') {
-        throw new Error('Wan adapter did not submit the expected task-specific model payload');
+      if (wanTask.externalTaskId !== 'wan-task' || wanBody.model !== 'wan3.0-video' || wanBody.parameters.resolution !== '720P') {
+        throw new Error('Wan adapter did not submit the expected Wan 3.0 model payload');
+      }
+
+      let legacyWanBody;
+      const legacyWan = new WanProvider({}, { apiKey: 'test', model: 'wan2.7-t2v-2026-06-12', http: {
+        post: async (_url, body) => { legacyWanBody = body; return { data: { output: { task_id: 'wan-legacy' } } }; }
+      } });
+      await legacyWan.createTask({ prompt: 'Legacy Wan scene', duration: 10, resolution: '720p', aspectRatio: '16:9' });
+      if (legacyWanBody.model !== 'wan2.7-t2v-2026-06-12') {
+        throw new Error('Wan adapter did not preserve legacy wan2.7 model override routing');
       }
     } finally {
       await db.close();
@@ -1191,8 +1216,15 @@ class SystemTest {
           fullScript: 'A complete factual-review-safe script for testing selective scene repair without replacing the entire production.',
           hook: { text: 'Fix one weak moment without starting over.' },
           introduction: { greeting: 'Hello.', topicIntro: 'Scene repair matters.', valueProposition: 'Save time and credits.' },
-          mainContent: { sections: [{ title: 'Selective repair', content: 'Keep the scenes that work and replace only the scene that does not.' }] },
-          conclusion: { recap: ['Preserve good work.'], finalThought: 'Review the repaired timeline.' }
+          mainContent: { sections: [
+            { title: 'Selective repair', content: 'Keep the scenes that work and replace only the scene that does not.' },
+            { title: 'Examples', content: ['Example 1: [Specific case study]', 'A real example without template markers.'] }
+          ] },
+          conclusion: { recap: ['Preserve good work.'], finalThought: 'Review the repaired timeline.' },
+          callToAction: {
+            type: 'call_to_action', duration: '15 seconds', subscribe: 'Subscribe.', like: 'Like.',
+            comment: 'Comment.', nextVideo: 'Watch the next video.'
+          }
         },
         seo: { title: 'Repair one scene', description: 'A detailed description of selective scene repair for video production workflows.', tags: ['video', 'repair', 'workflow'] },
         strategy: { topic: 'Selective scene repair' },
@@ -1214,10 +1246,19 @@ class SystemTest {
         sources: [], claims: [], containsSyntheticMedia: false, status: 'not_required',
         summary: { sourceCount: 0, verifiedSources: 0, claimCount: 0, resolvedClaims: 0, highRiskClaims: 0, unresolvedClaims: 0 }
       });
+      await db.saveChannelProfile({ channelName: 'Test channel', visualStyle: 'animated' });
 
       const manifest = buildInitialSceneManifest(production, { actualProvider: 'slideshow', model: 'local-ffmpeg' });
       if (manifest.length < 3 || manifest.some(scene => scene.assetPath !== imagePath)) {
         throw new Error('Initial scene manifest did not preserve the script structure and visual assets');
+      }
+      const examplesScene = manifest.find(scene => scene.label === 'Examples');
+      const ctaScene = manifest.find(scene => scene.label === 'Call to action');
+      if (/\[[^\]]*\]/.test(examplesScene?.scriptText || '') || examplesScene?.scriptText !== 'A real example without template markers.') {
+        throw new Error('Template placeholders leaked into scene narration');
+      }
+      if (ctaScene?.scriptText !== 'Subscribe. Like. Comment. Watch the next video.') {
+        throw new Error('Call-to-action metadata leaked into spoken narration');
       }
       await db.replaceProductionScenes(production.id, manifest);
       for (const scene of await db.listProductionScenes(production.id)) {
@@ -1235,10 +1276,12 @@ class SystemTest {
         id: 'seedance', model: 'seedance-test',
         normalizeRequest: request => ({ ...request, duration: Math.min(4, Number(request.duration || 4)) })
       };
+      let useSlideshow = false;
+      let regeneratedVisualStyle = null;
       const fakeGenerator = {
         mediaGeneration: {
           settings: async () => ({ provider: 'seedance', order: ['seedance'], clipDuration: 4, resolution: '720p', aspectRatio: '16:9' }),
-          registry: { select: () => fakeProvider, get: () => fakeProvider },
+          registry: { select: () => useSlideshow ? { id: 'slideshow' } : fakeProvider, get: () => fakeProvider },
           generateClip: async ({ outputPath }) => {
             await fs.mkdir(path.dirname(outputPath), { recursive: true });
             await fs.writeFile(outputPath, Buffer.from('generated scene video'));
@@ -1246,7 +1289,7 @@ class SystemTest {
           },
           isValidVideo: async () => true
         },
-        generateVisualAssets: async () => [imagePath],
+        generateVisualAssets: async (_prompt, style) => { regeneratedVisualStyle = style; return [imagePath]; },
         async generateTTSAudio(_text, outputPath) {
           await fs.writeFile(outputPath, Buffer.from('scene narration'));
           this.lastNarrationResult = {
@@ -1290,6 +1333,11 @@ class SystemTest {
         regenerated.scene.narrationTaskId !== 'narration-task-1'
       ) {
         throw new Error('Confirmed selective regeneration did not persist visual and narration evidence');
+      }
+      useSlideshow = true;
+      await service.regenerate(production.id, roundTrip[1].id);
+      if (regeneratedVisualStyle !== 'animated') {
+        throw new Error('Scene regeneration ignored the configured channel visual style');
       }
 
       const second = roundTrip[1];
@@ -1405,7 +1453,9 @@ class SystemTest {
         },
         isUsableAudioFile: async filePath => Boolean(filePath && await fs.stat(filePath).then(stat => stat.size > 0).catch(() => false))
       };
-      const service = new SceneRepairService(db, generator, { dataRoot: directory, logger: this.logger });
+      const service = new SceneRepairService(db, generator, {
+        dataRoot: directory, logger: this.logger, getMediaDuration: async () => 5.25
+      });
 
       let confirmationBlocked = false;
       try {
@@ -1429,7 +1479,7 @@ class SystemTest {
       if (
         recovered.narrationStatus !== 'current' || recovered.narrationProvider !== 'openai' ||
         recovered.narrationModel !== 'gpt-4o-mini-tts' || recovered.narrationTaskId !== 'tts-task-1' ||
-        recovered.status !== 'needs_rebuild'
+        recovered.status !== 'needs_rebuild' || recovered.duration !== 5.75
       ) {
         throw new Error('Narration-only recovery did not preserve provider evidence and rebuild state');
       }
@@ -1713,6 +1763,7 @@ class SystemTest {
     const fs = require('fs').promises;
     const os = require('os');
     const { DiscoverabilityService } = require('./utils/discoverability-service');
+    const { DarkzSEOAdapter } = require('./utils/discoverability-adapters/darkzseo');
     const { OperatorService } = require('./utils/operator-service');
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-discoverability-'));
     const db = new Database();
@@ -1740,19 +1791,53 @@ class SystemTest {
     };
 
     try {
+      const bundledReport = await new DarkzSEOAdapter({ scriptPath: null }).audit({
+        id: 'bundled-audit', platform: 'youtube', brand: 'YouTube Automation Agent', title: 'Best workflow review',
+        description: 'A useful comparison.', transcript: 'Detailed content '.repeat(100),
+        sections: [{ title: 'What should you choose?', content: 'answer '.repeat(61) }]
+      });
+      if (
+        bundledReport.engine.version !== '1.4.0-bundled' ||
+        !bundledReport.findings.some(finding => finding.ruleId === 'aio.comparison_intent') ||
+        !bundledReport.findings.some(finding => finding.ruleId === 'aio.direct_answer')
+      ) {
+        throw new Error('The bundled discoverability audit did not provide the public content contract');
+      }
+      const configuredPath = process.env.DARKZSEO_PATH;
+      delete process.env.DARKZSEO_PATH;
+      try {
+        if (new DarkzSEOAdapter().scriptPath !== null) {
+          throw new Error('DarkzSEO selected an external Python checkout without explicit configuration');
+        }
+      } finally {
+        if (configuredPath === undefined) delete process.env.DARKZSEO_PATH;
+        else process.env.DARKZSEO_PATH = configuredPath;
+      }
+      const brokenExternal = new DarkzSEOAdapter({ scriptPath: 'broken-darkzseo.py' });
+      brokenExternal.auditExternal = async () => {
+        const error = new Error('No module named darkzseo');
+        error.code = 'DARKZSEO_FAILED';
+        throw error;
+      };
+      const fallbackReport = await brokenExternal.audit({
+        id: 'external-fallback', platform: 'youtube', title: 'Fallback audit'
+      });
+      if (fallbackReport.engine.version !== '1.4.0-bundled' || fallbackReport.status === 'unavailable') {
+        throw new Error('A broken external DarkzSEO runtime did not fall back to the bundled audit');
+      }
       await db.saveProductionData({
         id: productionId, status: 'needs_review', assets: {}, timeline: {},
         scheduledPublishTime: null, priority: 50, estimatedDuration: '1:00'
       });
       const production = {
         id: productionId,
-        script: { title: 'AgentTube discoverability', fullScript: 'Detailed content '.repeat(200), sections: [] },
-        seo: { title: 'AgentTube discoverability', description: 'A detailed discoverability review.', chapters: [] },
+        script: { title: 'YouTube Automation Agent discoverability', fullScript: 'Detailed content '.repeat(200), sections: [] },
+        seo: { title: 'YouTube Automation Agent discoverability', description: 'A detailed discoverability review.', chapters: [] },
         provenance: { sources: [] }
       };
       await db.saveProductionSnapshot(production);
       const service = new DiscoverabilityService(db, { adapter: fakeAdapter });
-      const first = await service.auditProduction(production, { channel_name: 'AgentTube' });
+      const first = await service.auditProduction(production, { channel_name: 'YouTube Automation Agent' });
       if (first.engineVersion !== '1.4.0' || first.findings.length !== 1 || first.pendingCount !== 1) {
         throw new Error('The versioned DarkzSEO report was not persisted');
       }
@@ -1772,7 +1857,7 @@ class SystemTest {
       if (!shortReasonRejected) throw new Error('A false-positive dismissal without reviewer evidence was accepted');
 
       await service.reviewFinding(first.findings[0].id, { status: 'dismissed', reason: 'The cited source is attached in the approved evidence desk.' });
-      const second = await service.auditProduction(production, { channel_name: 'AgentTube' });
+      const second = await service.auditProduction(production, { channel_name: 'YouTube Automation Agent' });
       if (second.findings[0].reviewStatus !== 'dismissed' || second.pendingCount !== 0) {
         throw new Error('Finding review evidence did not carry forward across matching audits');
       }
@@ -1815,7 +1900,7 @@ class SystemTest {
       const unavailableService = new DiscoverabilityService(db, {
         adapter: { audit: async () => { const error = new Error('Python is not installed'); error.code = 'DARKZSEO_UNAVAILABLE'; throw error; } }
       });
-      const unavailable = await unavailableService.auditProduction(production, { channel_name: 'AgentTube' });
+      const unavailable = await unavailableService.auditProduction(production, { channel_name: 'YouTube Automation Agent' });
       if (unavailable.status !== 'unavailable' || unavailable.errorCode !== 'DARKZSEO_UNAVAILABLE' || unavailable.findings.length !== 0) {
         throw new Error('An unavailable DarkzSEO runtime was not stored explicitly');
       }
@@ -1830,6 +1915,368 @@ class SystemTest {
     }
 
     this.logger.info('DarkzSEO discoverability preflight test completed successfully');
+  }
+
+  async testReportedDiscussionFixes() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const sharp = require('sharp');
+    const { AIVideoGenerator } = require('./utils/ai-video-generator');
+    const { ProductionManagementAgent } = require('./agents/production-management-agent');
+    const { OperatorService } = require('./utils/operator-service');
+
+    // Discussion #73: the slideshow must not print another channel's branding or
+    // placeholder copy, and must show generated images instead of washing them out.
+    const html = new AIVideoGenerator({}).createSlideshowHTML({
+      title: 'Slideshow copy test',
+      mainContent: {
+        sections: [
+          { title: 'First chapter', content: ['Spoken line one.', 'Spoken line two.'] },
+          { title: 'Empty chapter', content: [] }
+        ]
+      }
+    }, ['data:image/png;base64,AAAA', 'data:image/png;base64,BBBB']);
+    if (/Ethereal Dreamscript|New content daily|coming soon/i.test(html)) {
+      throw new Error('The slideshow still renders hard-coded channel text or placeholder copy');
+    }
+    if (!html.includes('Spoken line one.')) {
+      throw new Error('Array section content was not rendered on its chapter slide');
+    }
+    if (/\.background-image\s*\{[^}]*opacity:\s*0?\.\d/.test(html)) {
+      throw new Error('Generated slideshow images are still washed out behind the gradient');
+    }
+
+    // Discussion #31: a simulated AI thumbnail must not replace the designer's real
+    // image, and a placeholder that remains must not pass the thumbnail check.
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-thumb-'));
+    const createdFiles = [];
+    const db = new Database();
+    await db.initialize();
+    try {
+      const designerPath = path.join(dir, 'designer.jpg');
+      await sharp({ create: { width: 64, height: 36, channels: 3, background: { r: 20, g: 40, b: 200 } } })
+        .jpeg().toFile(designerPath);
+      const agent = Object.create(ProductionManagementAgent.prototype);
+      agent.logger = this.logger;
+      agent.aiVideoGenerator = {
+        generateThumbnail: async () => ({
+          path: path.join(dir, 'thumbnail_sim.info'), dimensions: { width: 1792, height: 1024 }, fileSize: 1024, simulated: true
+        })
+      };
+      const kept = await agent.processThumbnail({ path: designerPath, dimensions: { width: 1280, height: 720 }, fileSize: 1 }, { title: 'x' });
+      createdFiles.push(kept.path);
+      const keptImage = await sharp(kept.path).metadata().catch(() => null);
+      if (kept.simulated || !keptImage?.width) {
+        throw new Error('A simulated AI thumbnail replaced the designer thumbnail');
+      }
+      const placeholder = await agent.processThumbnail({ path: path.join(dir, 'missing.jpg') }, { title: 'x' });
+      createdFiles.push(placeholder.path);
+      if (!placeholder.simulated) throw new Error('A placeholder thumbnail was not marked as simulated');
+
+      const quality = await new OperatorService(db).runQualityChecks({
+        script: { title: 'Thumbnail check', fullScript: 'x'.repeat(250) },
+        seo: { title: 'Thumbnail check', description: 'x'.repeat(80), tags: ['one', 'two', 'three'] },
+        assets: { thumbnail: placeholder, finalVideo: { path: 'final.mp4' } }
+      }, { bannedTopics: [] });
+      const thumbnailCheck = quality.checks.find(check => check.id === 'thumbnail');
+      if (!thumbnailCheck || thumbnailCheck.passed) {
+        throw new Error('A placeholder thumbnail passed the thumbnail quality check');
+      }
+    } finally {
+      await db.close();
+      await fs.rm(dir, { recursive: true, force: true });
+      for (const file of createdFiles) await fs.rm(file, { force: true });
+    }
+
+    // Discussion #74: sharp 0.33's wasm32 build crashes with @emnapi/runtime >= 1.4
+    // (Termux and other platforms without a native binary).
+    const [major, minor] = require('sharp/package.json').version.split('.').map(Number);
+    if (major === 0 && minor < 34) {
+      throw new Error(`sharp ${major}.${minor} cannot load its wasm32 build with current @emnapi/runtime`);
+    }
+  }
+
+  async testReportedIssueFixes() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const sharp = require('sharp');
+    const { AITextService } = require('./utils/ai-text-service');
+    const { AIVideoGenerator, describeImageProviderError } = require('./utils/ai-video-generator');
+    const { AnalyticsOptimizationAgent } = require('./agents/analytics-optimization-agent');
+    const { CredentialManager } = require('./utils/credential-manager');
+    const { YouTubeAutomationAgent } = require('./index');
+
+    const envKeys = ['OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY', 'MOONSHOT_API_KEY', 'MIMO_API_KEY', 'GLM_API_KEY', 'HOST', 'API_KEY', 'NODE_ENV'];
+    const savedEnv = {};
+    for (const key of envKeys) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-issue-fixes-'));
+    const originalGenerateText = AITextService.prototype.generateText;
+
+    try {
+      // #63: a thinking model that spends the whole budget on thoughts is retried
+      // once with room for the answer, and the readiness probe budget fits thoughts.
+      const gemini = new AITextService({ gemini: { apiKey: 'test-key', model: 'gemini-3.8-flash' } });
+      const geminiCalls = [];
+      gemini.gemini.models.generateContent = async request => {
+        geminiCalls.push(request);
+        if (geminiCalls.length === 1) {
+          return { text: undefined, candidates: [{ finishReason: 'MAX_TOKENS' }], usageMetadata: { thoughtsTokenCount: 13 } };
+        }
+        return { text: 'READY', candidates: [{ finishReason: 'STOP' }] };
+      };
+      const ready = await gemini.generateText('Reply with exactly READY.', { maxTokens: 16, temperature: 0 });
+      if (ready !== 'READY' || geminiCalls.length !== 2 || geminiCalls[1].config.maxOutputTokens < 1024) {
+        throw new Error('A thinking-model MAX_TOKENS response was not retried with a larger output budget');
+      }
+
+      geminiCalls.length = 0;
+      gemini.gemini.models.generateContent = async request => {
+        geminiCalls.push(request);
+        return { text: undefined, candidates: [{ finishReason: 'MAX_TOKENS' }], usageMetadata: { thoughtsTokenCount: 900 } };
+      };
+      let budgetMessage = '';
+      try { await gemini.generateText('prompt', { maxTokens: 64 }); } catch (error) { budgetMessage = error.message; }
+      if (geminiCalls.length !== 2 || !/output budget/.test(budgetMessage) || /API key/.test(budgetMessage)) {
+        throw new Error('An exhausted thinking budget must retry once and then explain the budget, not blame the API key');
+      }
+
+      geminiCalls.length = 0;
+      gemini.gemini.models.generateContent = async request => {
+        geminiCalls.push(request);
+        return { text: '', candidates: [{ finishReason: 'SAFETY' }] };
+      };
+      let safetyMessage = '';
+      try { await gemini.generateText('prompt'); } catch (error) { safetyMessage = error.message; }
+      if (geminiCalls.length !== 1 || !/blocked the response \(SAFETY\)/.test(safetyMessage)) {
+        throw new Error('A blocked Gemini response must not be retried and must report the block reason');
+      }
+
+      let probeOptions = null;
+      AITextService.prototype.generateText = async function (_prompt, options) {
+        probeOptions = options;
+        return 'READY';
+      };
+      const readiness = new ProductionReadinessService({}, { credentials: { gemini: { apiKey: 'test-key' } } });
+      await readiness.probeText();
+      if (!probeOptions || probeOptions.maxTokens < 256) {
+        throw new Error('The readiness text probe budget is too small for thinking models');
+      }
+      AITextService.prototype.generateText = originalGenerateText;
+
+      // #65: the cause of a failure reaches the console even when NODE_ENV=production.
+      const logger = new Logger('IssueFixTest');
+      if (logger.withDetail('Visual asset generation failed:', new Error('quota exhausted')) !== 'Visual asset generation failed: quota exhausted') {
+        throw new Error('Error details were not appended to the console line');
+      }
+      if (logger.withDetail('Fallback failed: boom', new Error('boom')) !== 'Fallback failed: boom') {
+        throw new Error('An already-interpolated error message was duplicated');
+      }
+      if (logger.withDetail('Saved', { id: 1 }) !== 'Saved') {
+        throw new Error('Structured log metadata must not be appended to the console line');
+      }
+      process.env.NODE_ENV = 'production';
+      const printed = [];
+      const originalConsoleLog = console.log;
+      console.log = line => printed.push(String(line));
+      try {
+        logger.error('Thumbnail generation failed:', new Error('limit: 0'));
+        logger.warn('Failed to initialize Gemini media service:', 'module missing');
+      } finally {
+        console.log = originalConsoleLog;
+        delete process.env.NODE_ENV;
+      }
+      if (!printed.some(line => line.includes('Thumbnail generation failed: limit: 0')) || !printed.some(line => line.includes('module missing'))) {
+        throw new Error('Production console output hid the failure cause');
+      }
+
+      const quotaError = Object.assign(new Error(JSON.stringify({ error: {
+        code: 429,
+        message: 'Quota exceeded for metric: generate_content_free_tier_requests, limit: 0, model: gemini-3.1-flash-image',
+        status: 'RESOURCE_EXHAUSTED'
+      } })), { status: 429 });
+      const quota = describeImageProviderError('Gemini', 'gemini-3.1-flash-image', quotaError);
+      if (!/429 RESOURCE_EXHAUSTED/.test(quota) || !/billing/.test(quota) || /\{"error"/.test(quota)) {
+        throw new Error('A Gemini zero-quota error was not translated into a readable billing fix');
+      }
+
+      // #65: a failing image provider falls through to the next configured one.
+      const generator = new AIVideoGenerator({ openai: { apiKey: 'test-key' }, gemini: { apiKey: 'test-key' } });
+      let openAIAttempts = 0;
+      generator.openai.images.generate = async () => {
+        openAIAttempts++;
+        throw Object.assign(new Error('401 Incorrect API key provided'), { status: 401 });
+      };
+      const image = await sharp({ create: { width: 320, height: 180, channels: 3, background: '#224488' } }).png().toBuffer();
+      generator.gemini.models.generateContent = async () => ({
+        candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: image.toString('base64') } }] } }]
+      });
+      const imagePath = path.join(directory, 'fallback.png');
+      await generator.generateImage('A blue test image', imagePath);
+      if (openAIAttempts !== 1 || (await sharp(imagePath).metadata()).width !== 320) {
+        throw new Error('A failed OpenAI image request did not fall back to Gemini');
+      }
+      generator.gemini.models.generateContent = async () => { throw quotaError; };
+      let combined = '';
+      try { await generator.generateImage('A blue test image', path.join(directory, 'none.png')); } catch (error) { combined = error.message; }
+      if (!/OpenAI image generation/.test(combined) || !/Gemini image generation/.test(combined) || !/rejected/.test(combined)) {
+        throw new Error('When every image provider fails, each provider failure and fix must be reported');
+      }
+
+      // #66: whole-channel statistics come from YouTube, cache briefly, and report a
+      // disabled Analytics API with an activation link instead of zeroes.
+      const analytics = new AnalyticsOptimizationAgent({}, {});
+      let channelCalls = 0;
+      analytics.youtube = { channels: { list: async () => {
+        channelCalls++;
+        return { data: { items: [{ id: 'UC123', snippet: { title: 'Existing Channel' }, statistics: { subscriberCount: '1200', viewCount: '45000', videoCount: '38', hiddenSubscriberCount: false } }] } };
+      } } };
+      analytics.youtubeAnalytics = { reports: { query: async () => ({ data: {
+        columnHeaders: [{ name: 'views' }, { name: 'estimatedMinutesWatched' }, { name: 'subscribersGained' }, { name: 'subscribersLost' }],
+        rows: [[3100, 5400, 40, 6]]
+      } }) } };
+      const snapshot = await analytics.getChannelSnapshot();
+      if (!snapshot.available || snapshot.channel.title !== 'Existing Channel' || snapshot.channel.subscribers !== 1200 || snapshot.channel.videos !== 38) {
+        throw new Error('Channel snapshot did not report the channel-wide YouTube totals');
+      }
+      if (!snapshot.recent.available || snapshot.recent.watchHours !== 90 || snapshot.recent.netSubscribers !== 34) {
+        throw new Error('Channel snapshot did not report 28-day analytics');
+      }
+      const day = 24 * 60 * 60 * 1000;
+      if ((new Date(snapshot.recent.endDate) - new Date(snapshot.recent.startDate)) / day !== 27) {
+        throw new Error('Channel analytics window is not 28 days');
+      }
+      await analytics.getChannelSnapshot();
+      if (channelCalls !== 1) throw new Error('Channel snapshot was not cached between dashboard visits');
+
+      analytics.youtubeAnalytics = { reports: { query: async () => {
+        const error = new Error('YouTube Analytics API has not been used in project 42 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/youtubeanalytics.googleapis.com/overview?project=42 then retry.');
+        error.response = { data: { error: { code: 403, message: error.message, errors: [{ reason: 'accessNotConfigured' }] } } };
+        throw error;
+      } } };
+      const disabled = await analytics.getChannelSnapshot({ refresh: true });
+      if (channelCalls !== 2 || disabled.recent.available || !/not enabled/.test(disabled.recent.reason) ||
+        !/youtubeanalytics\.googleapis\.com/.test(disabled.recent.activationUrl || '') || 'views' in disabled.recent) {
+        throw new Error('A disabled YouTube Analytics API must be reported with an activation link, not as zero');
+      }
+      const hidden = new AnalyticsOptimizationAgent({}, {});
+      hidden.youtube = { channels: { list: async () => ({ data: { items: [{ id: 'UC9', snippet: {}, statistics: { viewCount: '1', videoCount: '1', hiddenSubscriberCount: true } }] } }) } };
+      hidden.youtubeAnalytics = analytics.youtubeAnalytics;
+      const hiddenSnapshot = await hidden.getChannelSnapshot();
+      if (hiddenSnapshot.channel.subscribers !== null || !hiddenSnapshot.channel.subscribersHidden) {
+        throw new Error('Hidden subscriber counts must be unavailable, not zero');
+      }
+      const disconnected = await new AnalyticsOptimizationAgent({}, {}).getChannelSnapshot();
+      if (disconnected.available !== false || !/Connect YouTube/.test(disconnected.reason)) {
+        throw new Error('A missing YouTube connection must be explained');
+      }
+
+      // #66: the dashboard listens on loopback unless HOST says otherwise.
+      const server = new YouTubeAutomationAgent();
+      server.initialize = async () => true;
+      let listenArgs = null;
+      server.app = { listen: (port, host, callback) => { listenArgs = { port, host }; if (callback) callback(); } };
+      const quietLog = console.log;
+      console.log = () => {};
+      try {
+        await server.start();
+        if (listenArgs?.host !== '127.0.0.1') throw new Error(`Dashboard server bound to ${listenArgs?.host} instead of loopback by default`);
+        process.env.HOST = '0.0.0.0';
+        await server.start();
+        if (listenArgs?.host !== '0.0.0.0') throw new Error('HOST did not override the dashboard bind address');
+      } finally {
+        console.log = quietLog;
+        delete process.env.HOST;
+      }
+
+      // #66: credential and token files are owner-only.
+      if (process.platform !== 'win32') {
+        const credentials = new CredentialManager();
+        credentials.tokensPath = path.join(directory, 'tokens.json');
+        await fs.writeFile(credentials.tokensPath, '{}', { mode: 0o644 });
+        credentials.tokens = { youtube: { refresh_token: 'test' } };
+        await credentials.saveTokens();
+        const mode = (await fs.stat(credentials.tokensPath)).mode & 0o777;
+        if (mode !== 0o600) throw new Error(`Token file mode is ${mode.toString(8)}, expected 600`);
+      }
+    } finally {
+      AITextService.prototype.generateText = originalGenerateText;
+      for (const key of envKeys) {
+        if (savedEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedEnv[key];
+      }
+      await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
+    }
+
+    this.logger.info('Reported issue fix tests completed successfully');
+  }
+
+  async testOpenIssueRegressions() {
+    const { ModernAuth } = require('./modern-auth');
+    const { ProductionManagementAgent } = require('./agents/production-management-agent');
+    const { YouTubeAutomationAgent } = require('./index');
+
+    const auth = new ModernAuth();
+    const fixedRedirect = auth.resolveRedirect({
+      youtube: { redirect_uris: ['http://127.0.0.1'] }
+    });
+    if (fixedRedirect.hostname !== '127.0.0.1' || fixedRedirect.port < 8000 || fixedRedirect.pathname !== '/') {
+      throw new Error('OAuth did not use a desktop-app loopback redirect with a local dynamic port');
+    }
+
+    const visualStyles = [];
+    const productionAgent = Object.create(ProductionManagementAgent.prototype);
+    productionAgent.db = { getChannelProfile: async () => ({ visual_style: 'animated' }) };
+    productionAgent.logger = this.logger;
+    productionAgent.aiVideoGenerator = {
+      generateVisualAssets: async (prompt, style) => {
+        visualStyles.push({ prompt, style });
+        return [`asset-${visualStyles.length}.png`];
+      }
+    };
+    const productionData = {
+      script: { title: 'Configured visuals', mainContent: { sections: [{ title: 'Clear demonstration' }] } },
+      assets: {}, timeline: {}, estimatedDuration: '1:00'
+    };
+    await productionAgent.generateVideoContent(productionData);
+    if (!visualStyles.length || visualStyles.some(item => item.style !== 'animated' || /ethereal|mystical|dreamscape/i.test(item.prompt))) {
+      throw new Error('Initial scene generation mixed hardcoded ethereal cues with the configured visual style');
+    }
+
+    const pipeline = new YouTubeAutomationAgent();
+    pipeline.db = {
+      getChannelProfile: async () => ({}),
+      saveProductionData: async data => data.id,
+      saveProductionSnapshot: async () => {},
+      getSetting: async () => 'true',
+      saveContentReview: async () => {},
+      updateProductionStatus: async () => {}
+    };
+    pipeline.provenance = { initialize: async () => ({ sources: [], claims: [], status: 'not_required' }) };
+    pipeline.operator = {
+      runQualityChecks: async () => ({ passed: true, score: 100, checks: [], blockingFailures: [] }),
+      notify: async () => {}
+    };
+    pipeline.preparePackagingExperiment = async () => null;
+    pipeline.agents = {
+      strategy: { generateContentStrategy: async () => ({ topic: 'Null context', angle: 'Original angle' }) },
+      scriptWriter: { generateScript: async strategy => ({ title: strategy.topic, fullScript: 'Complete script.' }) },
+      thumbnailDesigner: { generateThumbnail: async () => ({ path: 'thumbnail.png' }) },
+      seoOptimizer: { optimize: async script => ({ title: script.title, description: 'Description', tags: ['test'] }) },
+      production: { processContent: async input => ({
+        id: 'null-context-production', status: 'ready', ...input, assets: {}, timeline: {},
+        scheduledPublishTime: new Date(Date.now() + 86400000).toISOString(), priority: 50
+      }) },
+      publishing: { scheduleContent: async () => null }
+    };
+    const generated = await pipeline.generateContent(null, null, 'short', { strategyContext: null });
+    if (generated.contentId !== 'null-context-production') {
+      throw new Error('A null manual strategy context still prevented generation');
+    }
+
+    this.logger.info('Open issue regression test completed successfully');
   }
 
   async testResumableGenerationCheckpoints() {
@@ -2173,15 +2620,49 @@ class SystemTest {
       throw new Error('A recorded YouTube upload was not reconciled idempotently');
     }
 
+    let deletedScheduleId = null;
+    const scheduleActions = new PublishingSchedulingAgent({
+      updateScheduleEntry: async () => {},
+      deleteScheduleEntry: async id => { deletedScheduleId = id; }
+    }, {});
+    scheduleActions.publishQueue = [{
+      id: 'schedule-actions', productionId: 'prod-actions', title: 'Actions', status: 'scheduled',
+      publishTime: new Date(Date.now() + 3600000).toISOString(), metadata: { audio: intentionalAudio }
+    }];
+    const future = new Date(Date.now() + 7200000).toISOString();
+    const rescheduled = await scheduleActions.rescheduleContent('prod-actions', future);
+    if (rescheduled.publishTime !== future || rescheduled.status !== 'scheduled') {
+      throw new Error('Scheduled content could not be rescheduled');
+    }
+    await scheduleActions.deleteScheduledContent('prod-actions');
+    if (deletedScheduleId !== 'schedule-actions' || scheduleActions.publishQueue.length) {
+      throw new Error('Deleting a schedule did not preserve content while removing the queue entry');
+    }
+
+    let uploadMetadata = null;
+    const immediate = new PublishingSchedulingAgent({ updateScheduleEntry: async () => {} }, {});
+    immediate.youtube = {
+      videos: { insert: async request => { uploadMetadata = request.requestBody; return { data: { id: 'youtube-now' } }; } },
+      thumbnails: { set: async () => {} }, captions: { insert: async () => {} }
+    };
+    immediate.getVideoStream = async () => ({ fixture: true });
+    await immediate.uploadToYouTube({
+      id: 'schedule-now', publishTime: new Date().toISOString(),
+      metadata: { seo: { title: 'Publish now', description: 'Immediate upload.', tags: ['test'] }, video: { path: 'fixture.mp4' }, privacyStatus: 'public' }
+    }, { publishNow: true });
+    if (uploadMetadata?.status?.privacyStatus !== 'public' || uploadMetadata?.status?.publishAt !== undefined) {
+      throw new Error('Publish now still sent a stale scheduled publishAt value');
+    }
+
     this.logger.info('Publishing safety test completed successfully');
   }
 
   async testCredentialValidation() {
-    const { PROVIDERS } = require('./utils/ai-text-service');
+    const { PROVIDERS, AITextService } = require('./utils/ai-text-service');
     const manager = new CredentialManager();
 
     // Isolate the test from any API keys set in the environment
-    const envKeys = [...Object.values(PROVIDERS).map(p => p.envKey), 'GEMINI_API_KEY'];
+    const envKeys = [...Object.values(PROVIDERS).map(p => p.envKey), 'GEMINI_API_KEY', 'MINIMAX_API_KEY'];
     const savedEnv = {};
     for (const key of envKeys) {
       savedEnv[key] = process.env[key];
@@ -2210,6 +2691,23 @@ class SystemTest {
       if (missingYouTube.length !== 1 || missingYouTube[0] !== 'youtube') {
         throw new Error('Missing YouTube credentials were not detected');
       }
+
+      // MINIMAX_API_KEY is the H3 video key. It must not count as a text
+      // provider or pull a Gemini user onto MiniMax text.
+      process.env.MINIMAX_API_KEY = 'mm-video-test';
+      manager.credentials = { youtube: { client_id: 'x' } };
+      if (manager.getMissingCredentials().length !== 1) {
+        throw new Error('A MiniMax video key was treated as an AI text provider');
+      }
+      const geminiText = new AITextService({ gemini: { apiKey: 'gm-test' } });
+      if (geminiText.providerName !== 'Google Gemini') {
+        throw new Error('A MiniMax video key switched the text provider away from Gemini');
+      }
+      process.env.MINIMAX_TEXT_API_KEY = 'mm-text-test';
+      const minimaxText = new AITextService({});
+      if (minimaxText.providerName !== 'MiniMax' || minimaxText.model !== PROVIDERS.minimax.defaultModel) {
+        throw new Error('MINIMAX_TEXT_API_KEY did not select MiniMax text generation');
+      }
     } finally {
       for (const key of envKeys) {
         if (savedEnv[key] === undefined) {
@@ -2224,13 +2722,27 @@ class SystemTest {
   }
 
   async testAITextServiceTokenParams() {
-    const { AITextService } = require('./utils/ai-text-service');
+    const { AITextService, PROVIDERS } = require('./utils/ai-text-service');
 
-    const savedEnv = process.env.OPENAI_API_KEY;
-    delete process.env.OPENAI_API_KEY;
+    const envKeys = [...Object.values(PROVIDERS).map(p => p.envKey), 'GEMINI_API_KEY', 'AI_MODEL', 'OPENAI_MODEL', 'GEMINI_MODEL'];
+    const savedEnv = {};
+    for (const key of envKeys) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
     try {
+      // Regression: walkthrough.js and credential-manager.js save OpenAI under
+      // credentials.openai (not credentials.aiProvider). AITextService must read it
+      // and respect the chosen model.
+      const openaiFromCreds = new AITextService({
+        openai: { apiKey: 'test-key', model: 'gpt-6.2-astra' }
+      });
+      if (!openaiFromCreds.isAvailable() || openaiFromCreds.providerName !== 'OpenAI' || openaiFromCreds.model !== 'gpt-6.2-astra') {
+        throw new Error('AITextService must initialize OpenAI and its chosen model from credentials.openai');
+      }
+
       const service = new AITextService({
-        aiProvider: { provider: 'openai', apiKey: 'test-key', model: 'gpt-5.6' }
+        aiProvider: { provider: 'openai', apiKey: 'test-key', model: 'gpt-6.2-sol' }
       });
 
       // Newer OpenAI models (gpt-5.x) reject max_tokens — the request must use
@@ -2266,6 +2778,47 @@ class SystemTest {
       if (legacyResult !== 'legacy-ok') throw new Error('Legacy fallback did not return content');
       if (attempt !== 2) throw new Error('Expected exactly one retry with max_tokens');
 
+      // Some reasoning models reject any explicit non-default temperature. The
+      // request should be retried once without that optional parameter while
+      // preserving the modern token parameter and all other request details.
+      const temperatureCalls = [];
+      service.client.chat.completions.create = async (params) => {
+        temperatureCalls.push(params);
+        if (temperatureCalls.length === 1) {
+          const err = new Error("Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported.");
+          err.status = 400;
+          throw err;
+        }
+        return { choices: [{ message: { content: 'temperature-ok' } }] };
+      };
+      const temperatureResult = await service.generateText('temperature prompt', { maxTokens: 321, temperature: 0.2 });
+      if (temperatureResult !== 'temperature-ok') throw new Error('Temperature fallback did not return content');
+      if (temperatureCalls.length !== 2) throw new Error('Expected exactly one retry without temperature');
+      if (temperatureCalls[0].temperature !== 0.2 || temperatureCalls[0].max_completion_tokens !== 321) {
+        throw new Error('Initial request did not preserve the requested sampling and token parameters');
+      }
+      if ('temperature' in temperatureCalls[1] || temperatureCalls[1].max_completion_tokens !== 321) {
+        throw new Error('Temperature retry must omit only temperature and preserve max_completion_tokens');
+      }
+
+      // Do not hide unrelated 400s merely because their message mentions temperature.
+      let invalidTemperatureAttempts = 0;
+      service.client.chat.completions.create = async () => {
+        invalidTemperatureAttempts++;
+        const err = new Error('temperature must be between 0 and 2');
+        err.status = 400;
+        throw err;
+      };
+      let invalidTemperatureRejected = false;
+      try {
+        await service.generateText('invalid temperature prompt', { temperature: 3 });
+      } catch (error) {
+        invalidTemperatureRejected = /between 0 and 2/i.test(error.message);
+      }
+      if (!invalidTemperatureRejected || invalidTemperatureAttempts !== 1) {
+        throw new Error('Unrelated temperature validation errors must surface without retry');
+      }
+
       // An empty model body must surface as a descriptive error, not the cryptic
       // "Unexpected end of JSON input" the agents used to log.
       service.client.chat.completions.create = async () => ({ choices: [{ message: { content: '' } }] });
@@ -2279,8 +2832,8 @@ class SystemTest {
         throw new Error('Empty response was not rejected with a descriptive error');
       }
 
-      // Gemini 3.5+ rejects/deprecates sampling parameters. Keep the latest
-      // Gemini default on the parameter-safe request path.
+      // Gemini 3.5+ and Gemini 4 reject/deprecate sampling parameters. Keep the
+      // latest Gemini models on the parameter-safe request path.
       const geminiCalls = [];
       const geminiService = Object.create(AITextService.prototype);
       geminiService.gemini = {
@@ -2292,17 +2845,28 @@ class SystemTest {
         }
       };
       geminiService.client = null;
-      geminiService.model = 'gemini-3.7-flash';
       geminiService.providerName = 'Google Gemini';
 
-      const geminiResult = await geminiService.generateText('gemini prompt', { temperature: 0.2 });
-      if (geminiResult !== 'gemini-ok') throw new Error('Gemini generation did not return content');
-      if (geminiCalls[0].config.temperature !== undefined) {
-        throw new Error('Gemini 3.7 must not receive the deprecated temperature parameter');
+      for (const model of ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash']) {
+        geminiCalls.length = 0;
+        geminiService.model = model;
+        const geminiResult = await geminiService.generateText('gemini prompt', { temperature: 0.2 });
+        if (geminiResult !== 'gemini-ok') throw new Error('Gemini generation did not return content');
+        if (geminiCalls[0].config.temperature !== undefined) {
+          throw new Error(`${model} must not receive the deprecated temperature parameter`);
+        }
+      }
+      geminiCalls.length = 0;
+      geminiService.model = 'gemini-3.1-pro-preview';
+      await geminiService.generateText('gemini prompt', { temperature: 0.2 });
+      if (geminiCalls[0].config.temperature !== 0.2) {
+        throw new Error('Gemini 3.1 lost its temperature parameter');
       }
     } finally {
-      if (savedEnv === undefined) delete process.env.OPENAI_API_KEY;
-      else process.env.OPENAI_API_KEY = savedEnv;
+      for (const key of envKeys) {
+        if (savedEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedEnv[key];
+      }
     }
 
     this.logger.info('AI text service token parameter test completed successfully');
@@ -2362,7 +2926,9 @@ class SystemTest {
   }
 
   async testFFmpegResolution() {
-    const { getFFmpegPath, checkFFmpeg, ffmpegInstallHint } = require('./utils/ffmpeg');
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { getFFmpegPath, getMediaDuration, checkFFmpeg, runFFmpeg, ffmpegInstallHint } = require('./utils/ffmpeg');
 
     const ffmpegPath = getFFmpegPath();
     if (typeof ffmpegPath !== 'string' || ffmpegPath.length === 0) {
@@ -2376,6 +2942,18 @@ class SystemTest {
 
     if (!/FFmpeg/i.test(ffmpegInstallHint())) {
       throw new Error('ffmpegInstallHint did not return install guidance');
+    }
+
+    if (available) {
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-duration-'));
+      try {
+        const audioPath = path.join(directory, 'duration.m4a');
+        await runFFmpeg(['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'aac', audioPath]);
+        const duration = await getMediaDuration(audioPath);
+        if (duration < 0.9 || duration > 1.2) throw new Error(`Media duration probe returned ${duration}`);
+      } finally {
+        await fs.rm(directory, { recursive: true, force: true });
+      }
     }
 
     this.logger.info(`FFmpeg resolution test completed (binary: ${ffmpegPath}, available: ${available})`);
@@ -2459,7 +3037,7 @@ class SystemTest {
 
   async testSlideshowRenderer() {
     const { AIVideoGenerator } = require('./utils/ai-video-generator');
-    const { checkFFmpeg } = require('./utils/ffmpeg');
+    const { checkFFmpeg, getMediaDuration } = require('./utils/ffmpeg');
     const fs = require('fs').promises;
     const os = require('os');
 
@@ -2522,6 +3100,10 @@ class SystemTest {
       if (!stats.size) {
         throw new Error('Rendered slideshow video is empty');
       }
+      const renderedDuration = await getMediaDuration(videoPath);
+      if (renderedDuration < 5.8 || renderedDuration > 6.2) {
+        throw new Error(`Crossfades changed the requested 6s slideshow duration to ${renderedDuration}s`);
+      }
 
       // Missing narration must fail closed unless the operator explicitly confirmed silence.
       const finalPath = path.join(dir, 'final.mp4');
@@ -2545,11 +3127,59 @@ class SystemTest {
       ], hybridPath);
       const hybridStats = await fs.stat(hybridPath);
       if (!hybridStats.size) throw new Error('Hybrid provider/still timeline did not produce a video');
+
+      // A clip shorter than its slot is looped, but the looped input is bounded
+      // to the slot so FFmpeg stops decoding once the timeline is filled.
+      const shortClipPath = path.join(dir, 'short-clip.mp4');
+      await generator.renderMediaTimeline([{ type: 'image', path: stills[1], duration: 1 }], shortClipPath);
+      const loopedPath = path.join(dir, 'looped.mp4');
+      const loopStarted = Date.now();
+      await generator.renderMediaTimeline([
+        { type: 'video', path: shortClipPath, duration: 2.5 },
+        { type: 'image', path: stills[2], duration: 1 }
+      ], loopedPath);
+      const loopedDuration = await getMediaDuration(loopedPath);
+      if (loopedDuration < 3.3 || loopedDuration > 3.7) {
+        throw new Error(`Looped provider clip did not fill its 2.5s slot exactly; timeline is ${loopedDuration}s`);
+      }
+      if (Date.now() - loopStarted > 60000) throw new Error('Looped provider clip input was not bounded');
     } finally {
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
     }
 
     this.logger.info('Slideshow renderer test completed successfully');
+  }
+
+  async testSlideshowDurationSelection() {
+    const { AIVideoGenerator } = require('./utils/ai-video-generator');
+    const script = {
+      hook: { text: 'Hi.' },
+      introduction: { greeting: '', topicIntro: '' },
+      mainContent: { sections: [] },
+      conclusion: { finalThought: '' }
+    };
+
+    let probedPath = null;
+    const measuredGenerator = new AIVideoGenerator({}, {
+      getMediaDuration: async audioPath => {
+        probedPath = audioPath;
+        return 40;
+      }
+    });
+    const measuredDuration = await measuredGenerator.resolveSlideshowDuration(script, 'narration.mp3');
+    if (probedPath !== 'narration.mp3' || measuredDuration !== 40.5) {
+      throw new Error(`Slideshow duration must use real narration length plus margin; got ${measuredDuration}`);
+    }
+
+    const fallbackGenerator = new AIVideoGenerator({}, {
+      getMediaDuration: async () => { throw new Error('probe unavailable'); }
+    });
+    const fallbackDuration = await fallbackGenerator.resolveSlideshowDuration(script, 'narration.mp3');
+    if (fallbackDuration !== 30) {
+      throw new Error(`Unavailable narration probe must use the 30s script estimate; got ${fallbackDuration}`);
+    }
+
+    this.logger.info('Slideshow duration selection test completed successfully');
   }
 
   async testEvergreenTopics() {
@@ -2647,14 +3277,35 @@ class SystemTest {
     }
 
     const currentOpenRouterModels = [
-      'openai/gpt-5.6-sol',
-      'anthropic/claude-fable-5',
-      'google/gemini-3.7-flash',
-      'moonshotai/kimi-k3',
-      'z-ai/glm-5.3'
+      'openai/gpt-6.2-sol',
+      'anthropic/claude-fable-5.2',
+      'anthropic/claude-sonnet-5.5',
+      'google/gemini-4-hydrogen',
+      'moonshotai/kimi-k3.1-pro',
+      'z-ai/glm-5.3',
+      'deepseek/deepseek-v4.1-flash',
+      'minimax/minimax-m3.1-flash'
     ];
     if (JSON.stringify(PROVIDERS.openrouter.models) !== JSON.stringify(currentOpenRouterModels)) {
       throw new Error('OpenRouter curated models are not the verified current catalog');
+    }
+
+    // Keep docs/providers.md in sync with every runtime default model ID.
+    const fs = require('fs').promises;
+    const providersDoc = await fs.readFile(path.join(__dirname, 'docs', 'providers.md'), 'utf8');
+    const { VideoProviderRegistry } = require('./utils/video-providers');
+    const videoDefaults = new VideoProviderRegistry({}).list()
+      .filter(p => p.id !== 'slideshow')
+      .map(p => p.model);
+    const requiredModelDocs = [
+      GEMINI_DEFAULT_MODEL,
+      ...Object.values(PROVIDERS).map(p => p.defaultModel),
+      ...videoDefaults
+    ];
+    for (const modelId of requiredModelDocs) {
+      if (!providersDoc.includes(modelId)) {
+        throw new Error(`docs/providers.md is missing runtime default model "${modelId}"`);
+      }
     }
 
     this.logger.info('Walkthrough module test completed successfully');
@@ -3208,31 +3859,37 @@ class SystemTest {
   }
 
   async testEngagementAIProviderWiring() {
-    const { AITextService } = require('./utils/ai-text-service');
+    const { AITextService, PROVIDERS } = require('./utils/ai-text-service');
 
     // Regression: index.js must hand AITextService the unwrapped credentials object
     // (manager.credentials), the shape the walkthrough writes to credentials.json.
     // Passing the CredentialManager itself leaves the engagement studio permanently
     // in fallback mode on installs with no provider environment variables.
-    const savedEnv = process.env.OPENAI_API_KEY;
-    delete process.env.OPENAI_API_KEY;
+    const envKeys = [...Object.values(PROVIDERS).map(p => p.envKey), 'GEMINI_API_KEY'];
+    const savedEnv = {};
+    for (const key of envKeys) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
     try {
       const configured = new AITextService({
-        aiProvider: { provider: 'openai', apiKey: 'test-key', model: 'gpt-5.6' }
+        aiProvider: { provider: 'openai', apiKey: 'test-key', model: 'gpt-6.2-sol' }
       });
       if (!configured.isAvailable()) {
         throw new Error('AITextService must initialize from a credentials-file aiProvider config');
       }
 
       const wrapped = new AITextService({
-        credentials: { aiProvider: { provider: 'openai', apiKey: 'test-key', model: 'gpt-5.6' } }
+        credentials: { aiProvider: { provider: 'openai', apiKey: 'test-key', model: 'gpt-6.2-sol' } }
       });
       if (wrapped.isAvailable()) {
         throw new Error('A CredentialManager-shaped argument must not look configured; index.js has to unwrap it');
       }
     } finally {
-      if (savedEnv === undefined) delete process.env.OPENAI_API_KEY;
-      else process.env.OPENAI_API_KEY = savedEnv;
+      for (const key of envKeys) {
+        if (savedEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedEnv[key];
+      }
     }
   }
 
@@ -3288,6 +3945,544 @@ class SystemTest {
     }
     const noService = new DailyAutomation({}, {}, {});
     await noService.refreshGrowthExperiments();
+  }
+
+  async testKineticCaptionsAndMotion() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const sharp = require('sharp');
+    const {
+      listCaptionStyles,
+      buildKineticASS,
+      buildSRT,
+      writeCaptionArtifacts
+    } = require('./utils/kinetic-captions-service');
+    const { AIVideoGenerator } = require('./utils/ai-video-generator');
+    const { checkFFmpeg, runFFmpeg } = require('./utils/ffmpeg');
+
+    const styles = listCaptionStyles();
+    if (!styles.some(s => s.id === 'kinetic-pop') || !styles.some(s => s.id === 'karaoke-bold')) {
+      throw new Error('Kinetic caption styles missing');
+    }
+
+    const scenes = [
+      { label: 'Hook', duration: 3, scriptText: 'At twice the speed of sound Concorde changed flight.' },
+      { label: 'Point 1', duration: 3, scriptText: 'Fuel burn and sonic boom rules ended it.' }
+    ];
+    const ass = buildKineticASS(scenes, 6, { styleId: 'kinetic-pop', width: 1080, height: 1920 });
+    if (!ass.includes('[V4+ Styles]') || !ass.includes('Dialogue:') || !ass.includes('\\c&H004DE1FF')) {
+      throw new Error('Kinetic ASS output is missing expected style or active-word highlight tags');
+    }
+    const srt = buildSRT(scenes, 6);
+    if (!srt.includes('00:00:00,000 -->')) {
+      throw new Error('SRT caption generation failed');
+    }
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-kinetic-'));
+    try {
+      const artifacts = await writeCaptionArtifacts(scenes, 6, path.join(dir, 'sample'), { styleId: 'kinetic-pop' });
+      if (!artifacts.srtPath || !artifacts.assPath || !artifacts.burnFilter.startsWith('ass=')) {
+        throw new Error('writeCaptionArtifacts did not emit paired .srt and .ass artifacts');
+      }
+
+      if (await checkFFmpeg()) {
+        const stillA = path.join(dir, 'a.png');
+        const stillB = path.join(dir, 'b.png');
+        await sharp({ create: { width: 320, height: 180, channels: 3, background: { r: 20, g: 40, b: 90 } } }).png().toFile(stillA);
+        await sharp({ create: { width: 320, height: 180, channels: 3, background: { r: 90, g: 30, b: 40 } } }).png().toFile(stillB);
+
+        const generator = new AIVideoGenerator({});
+        const visualPath = path.join(dir, 'kenburns.mp4');
+        await generator.renderSlidesToVideo([stillA, stillB], 4, visualPath, { motionEffect: 'kenburns' });
+        const stats = await fs.stat(visualPath);
+        if (stats.size < 1000) throw new Error('Ken Burns slideshow MP4 was unexpectedly small');
+
+        // Verify auto-ducked background music mixing via FFmpeg sidechaincompress
+        const voicePath = path.join(dir, 'voice.mp3');
+        const bgmPath = path.join(dir, 'bgm.mp3');
+        const muxedPath = path.join(dir, 'muxed.mp4');
+        await runFFmpeg(['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-c:a', 'libmp3lame', voicePath]);
+        await runFFmpeg(['-y', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=4', '-c:a', 'libmp3lame', bgmPath]);
+        await generator.addAudioToVideo(visualPath, voicePath, muxedPath, { bgmPath, bgmVolume: 0.15 });
+        const muxStats = await fs.stat(muxedPath);
+        if (muxStats.size < 1000) throw new Error('Auto-ducked BGM MP4 output was empty');
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async testStockBRollAndRecipes() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { StockBRollService, extractSearchQuery } = require('./utils/stock-broll-service');
+    const { listRecipes, applyRecipeToGeneration, applyRecipeToStrategy } = require('./utils/channel-recipes');
+
+    if (extractSearchQuery('Cinematic shot of supersonic jet over ocean').split(' ').length < 2) {
+      throw new Error('Stock keyword extractor failed to retain meaningful words');
+    }
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-stock-'));
+    try {
+      let fetchCalls = 0;
+      const fakeMp4 = Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from('ftypisom'), Buffer.alloc(1024, 1)]);
+      const service = new StockBRollService({ pexels: { apiKey: 'test-pexels' } }, {
+        cacheDir: dir,
+        fetchImpl: async url => {
+          fetchCalls++;
+          if (url.includes('api.pexels.com/videos/search')) {
+            return {
+              ok: true,
+              json: async () => ({
+                videos: [{
+                  id: 991,
+                  url: 'https://www.pexels.com/video/991/',
+                  duration: 7,
+                  user: { name: 'Alex Camera', url: 'https://www.pexels.com/@alex' },
+                  video_files: [{ file_type: 'video/mp4', width: 1280, height: 720, link: 'https://videos.pexels.com/991.mp4' }]
+                }]
+              })
+            };
+          }
+          return { ok: true, arrayBuffer: async () => fakeMp4 };
+        }
+      });
+
+      const first = await service.fetchForScenes(['Supersonic jet climbing through clouds'], { mediaType: 'video', maxClips: 1 });
+      if (first.length !== 1 || first[0].provider !== 'pexels' || !first[0].provenanceSource?.url.includes('pexels.com')) {
+        throw new Error('Stock B-roll download did not return verified provenance metadata');
+      }
+      const callsAfterFirst = fetchCalls;
+      const second = await service.fetchForScenes(['Supersonic jet climbing through clouds'], { mediaType: 'video', maxClips: 1 });
+      if (!second[0].cached || fetchCalls !== callsAfterFirst + 1) {
+        throw new Error('Stock B-roll cache was not reused on repeat download');
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+
+    const recipes = listRecipes();
+    if (recipes.length < 5) throw new Error('Expected at least 5 built-in viral channel recipes');
+    const applied = applyRecipeToGeneration('faceless-history', {});
+    const strategy = applyRecipeToStrategy('ai-tech-digest', {});
+    if (!applied.topic || applied.style !== 'story' || !strategy.contentPillars.length) {
+      throw new Error('Channel recipe application returned incomplete parameters');
+    }
+  }
+
+  async testLocalStackProviders() {
+    const { AITextService, PROVIDERS } = require('./utils/ai-text-service');
+    const { AIVideoGenerator } = require('./utils/ai-video-generator');
+
+    if (!PROVIDERS.ollama?.local || !PROVIDERS.local_llm?.local) {
+      throw new Error('Ollama and local_llm providers must be registered as local');
+    }
+
+    const ollamaService = new AITextService({
+      aiProvider: { provider: 'ollama', model: 'llama3.3', baseURL: 'http://127.0.0.1:11434/v1' }
+    });
+    if (!ollamaService.client || ollamaService.model !== 'llama3.3' || !ollamaService.providerName.includes('Ollama')) {
+      throw new Error('Ollama failed to initialize without an API key');
+    }
+
+    const cm = new CredentialManager();
+    cm.credentials = { aiProvider: { provider: 'ollama', model: 'llama3.3' } };
+    if (!cm.hasAITextProvider() || !cm.hasLocalGenerationReady()) {
+      throw new Error('CredentialManager must recognize local Ollama provider for local generation');
+    }
+
+    const generator = new AIVideoGenerator({ localTts: { baseURL: 'http://127.0.0.1:8880/v1', voice: 'af_heart', model: 'kokoro' } });
+    if (generator.localTtsUrl !== 'http://127.0.0.1:8880/v1' || generator.localTtsModel !== 'kokoro') {
+      throw new Error('AIVideoGenerator did not capture local Kokoro TTS configuration');
+    }
+  }
+
+  async testSourceIngestAndExportPack() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { SourceIngestService, assertSafePublicUrl } = require('./utils/source-ingest-service');
+    const { ExportPackService } = require('./utils/export-pack-service');
+
+    let blocked = false;
+    try { assertSafePublicUrl('http://127.0.0.1:3456/secret'); } catch (_e) { blocked = true; }
+    if (!blocked) throw new Error('SSRF guard failed to block loopback URL');
+    blocked = false;
+    try { assertSafePublicUrl('http://169.254.169.254/latest/meta-data/'); } catch (_e) { blocked = true; }
+    if (!blocked) throw new Error('SSRF guard failed to block link-local metadata IP');
+
+    const ingest = new SourceIngestService({
+      fetchImpl: async url => {
+        if (url.includes('api.github.com/repos/demo/tool')) {
+          return {
+            ok: true,
+            text: async () => JSON.stringify({
+              full_name: 'demo/tool',
+              description: 'Fast local video workflow engine',
+              language: 'JavaScript',
+              stargazers_count: 1500,
+              default_branch: 'main',
+              topics: ['ai', 'video']
+            })
+          };
+        }
+        return {
+          ok: true,
+          text: async () => '# Demo Tool\n\n- Zero-key Ollama mode\n- Kinetic word-by-word captions\n\nBuild videos locally in 60 seconds without cloud lock-in.'
+        };
+      }
+    });
+    const brief = await ingest.ingestUrl('https://github.com/demo/tool');
+    if (brief.kind !== 'github_repo' || !brief.provenanceSource?.url.includes('github.com/demo/tool') || brief.keyPoints.length < 3) {
+      throw new Error('GitHub repo ingest did not return structured brief and provenance');
+    }
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-export-'));
+    const db = new Database({ dbPath: path.join(dir, 'test.db') });
+    await db.initialize();
+    try {
+      const prodId = 'export_prod_1';
+      const prod = {
+        id: prodId, status: 'needs_review',
+        strategy: { topic: 'Local AI Video Workflows', contentType: 'tutorial' },
+        script: {
+          title: 'How to Run an AI Video Pipeline 100% Locally',
+          hook: { text: 'You can build a full video workflow without paying a single cloud API bill.' },
+          mainContent: { sections: [{ title: 'Ollama + Kokoro', content: 'Pair local LLMs with open TTS and Pexels stock B-roll.' }] },
+          conclusion: { finalThought: 'Keep your keys and footage on your own machine.' }
+        },
+        seo: { title: 'How to Run an AI Video Pipeline 100% Locally', description: 'Step-by-step local guide.', tags: ['ollama', 'opensource', 'youtube'] },
+        assets: { finalVideo: { path: path.join(dir, 'video.mp4') }, thumbnail: { path: path.join(dir, 'thumb.png') } },
+        timeline: {}
+      };
+      await db.saveProductionData(prod);
+      await db.saveProductionSnapshot(prod);
+
+      const service = new ExportPackService(db, { outputRoot: path.join(dir, 'exports') });
+      const pack = await service.buildExportPack(prodId);
+      if (!pack.platforms.tiktok.caption || !pack.platforms.instagramReels.caption || !pack.platforms.linkedin.post) {
+        throw new Error('Export pack missing platform copy');
+      }
+      if (!pack.platforms.xThread.posts.length || pack.platforms.xThread.posts.some(p => p.length > 280)) {
+        throw new Error('Export pack X thread exceeded 280-character limit');
+      }
+      const stat = await fs.stat(pack.markdownPath);
+      if (!stat.isFile() || stat.size < 100) throw new Error('Export pack Markdown file was not written');
+    } finally {
+      await db.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async testMCPServer() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { YouTubeAutomationMCPServer } = require('./mcp/server');
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-mcp-'));
+    const db = new Database({ dbPath: path.join(dir, 'mcp.db') });
+    await db.initialize();
+    try {
+      const server = new YouTubeAutomationMCPServer({ db });
+      const initRes = await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+      if (!initRes?.result?.serverInfo?.name) throw new Error('MCP initialize failed');
+
+      const toolsRes = await server.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+      const toolNames = toolsRes.result.tools.map(t => t.name);
+      for (const required of ['get_pipeline_status', 'list_channel_recipes', 'ingest_source_url', 'build_export_pack', 'get_run_receipt', 'list_opportunities']) {
+        if (!toolNames.includes(required)) throw new Error(`MCP server missing tool: ${required}`);
+      }
+
+      const recipeRes = await server.handleMessage({
+        jsonrpc: '2.0', id: 3, method: 'tools/call',
+        params: { name: 'list_channel_recipes', arguments: {} }
+      });
+      const parsed = JSON.parse(recipeRes.result.content[0].text);
+      if (!Array.isArray(parsed.recipes) || parsed.recipes.length < 5) {
+        throw new Error('MCP list_channel_recipes returned invalid payload');
+      }
+
+      const resList = await server.handleMessage({ jsonrpc: '2.0', id: 4, method: 'resources/list', params: {} });
+      if (!resList.result.resources.some(r => r.uri === 'yaa://recipes')) {
+        throw new Error('MCP resources/list missing yaa://recipes');
+      }
+
+      // Verify backwards-compatible shim exists
+      const shim = require('./agents/content-strategy-agent-mcp');
+      if (typeof shim.startMCPServer !== 'function') throw new Error('Legacy MCP shim missing startMCPServer');
+    } finally {
+      await db.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async testOpportunityRadar() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { OpportunityRadarService } = require('./utils/opportunity-radar-service');
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-radar-'));
+    const db = new Database({ dbPath: path.join(dir, 'radar.db') });
+    await db.initialize();
+    try {
+      await db.saveChannelStrategy({
+        objective: 'Build an engineering history channel',
+        audience: 'Engineering enthusiasts',
+        contentPillars: ['Forgotten engineering projects', 'Bridges and aviation'],
+        status: 'active'
+      });
+
+      const fakeYouTube = {
+        search: {
+          list: async () => ({
+            data: {
+              items: [
+                { id: { videoId: 'v1' } },
+                { id: { videoId: 'v2' } },
+                { id: { videoId: 'v3' } },
+                { id: { videoId: 'v4' } }
+              ]
+            }
+          })
+        },
+        videos: {
+          list: async () => ({
+            data: {
+              items: [
+                { id: 'v1', snippet: { title: 'Normal video 1', channelTitle: 'EngPeer', publishedAt: new Date(Date.now() - 5 * 86400000).toISOString() }, statistics: { viewCount: '20000', likeCount: '800', commentCount: '50' } },
+                { id: 'v2', snippet: { title: 'Normal video 2', channelTitle: 'EngPeer', publishedAt: new Date(Date.now() - 8 * 86400000).toISOString() }, statistics: { viewCount: '22000', likeCount: '900', commentCount: '60' } },
+                { id: 'v3', snippet: { title: 'Normal video 3', channelTitle: 'EngPeer', publishedAt: new Date(Date.now() - 12 * 86400000).toISOString() }, statistics: { viewCount: '24000', likeCount: '950', commentCount: '70' } },
+                { id: 'v4', snippet: { title: 'Forgotten Bridge Engineering Secret', channelTitle: 'EngPeer', publishedAt: new Date(Date.now() - 4 * 86400000).toISOString() }, statistics: { viewCount: '165000', likeCount: '9100', commentCount: '600' } }
+              ]
+            }
+          })
+        }
+      };
+
+      const radar = new OpportunityRadarService(db, null, { youtubeClient: fakeYouTube });
+      const scan = await radar.scan({ force: true, competitorChannelIds: ['UC_PEER_1'] });
+      if (scan.opportunities.length !== 1) throw new Error(`Expected 1 outlier opportunity, got ${scan.opportunities.length}`);
+      const opp = scan.opportunities[0];
+      if (!opp.outlierMultiplier || opp.outlierMultiplier < 6) {
+        throw new Error(`Expected >= 6x outlier multiplier, got ${opp.outlierMultiplier}`);
+      }
+      if (!opp.missingSignals.includes('competition_density')) {
+        throw new Error('Missing competition signal must be explicitly reported, never invented');
+      }
+
+      // Must fail without explicit confirmation
+      let rejected = false;
+      try { await radar.approveOpportunity(opp.id, {}); } catch (_e) { rejected = true; }
+      if (!rejected) throw new Error('Opportunity approval must require confirmed: true');
+
+      const approved = await radar.approveOpportunity(opp.id, { confirmed: true });
+      if (approved.status !== 'approved' || !approved.promotedIdeaId) {
+        throw new Error('Approved opportunity did not promote to editorial backlog');
+      }
+      const forPlanning = await radar.getApprovedOpportunitiesForPlanning();
+      if (forPlanning.length !== 1 || forPlanning[0].id !== opp.id) {
+        throw new Error('Approved opportunity not surfaced for Autonomous Operator planning');
+      }
+    } finally {
+      await db.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async testLocalizationDubbingStudio() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { LocalizationDubbingService } = require('./utils/localization-dubbing-service');
+    const { checkFFmpeg, runFFmpeg } = require('./utils/ffmpeg');
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-loc-'));
+    const db = new Database({ dbPath: path.join(dir, 'loc.db') });
+    await db.initialize();
+    try {
+      const sourceVideo = path.join(dir, 'source.mp4');
+      const hasFFmpeg = await checkFFmpeg();
+      if (hasFFmpeg) {
+        await runFFmpeg([
+          '-y', '-f', 'lavfi', '-i', 'color=c=#1e293b:s=320x180:r=24:d=2',
+          '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+          '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', sourceVideo
+        ]);
+      }
+
+      const prodId = 'loc_prod_1';
+      const prod = {
+        id: prodId, status: 'published',
+        strategy: { topic: 'Concorde Engineering', contentType: 'story' },
+        script: { title: 'Why Concorde Ended', fullScript: 'Only twenty Concordes were built.' },
+        seo: { title: 'Why Concorde Ended', description: 'Archival engineering breakdown.', tags: ['concorde', 'aviation'] },
+        assets: { finalVideo: { path: hasFFmpeg ? sourceVideo : null, simulated: false, duration: 4 } },
+        timeline: {}
+      };
+      await db.saveProductionData(prod);
+      await db.saveProductionSnapshot(prod);
+      await db.replaceProductionScenes(prodId, [{
+        id: 'sc1', position: 0, label: 'Hook', duration: 4,
+        scriptText: 'Only twenty Concordes were built.', prompt: 'Concorde runway',
+        narrationStatus: 'current', status: 'ready'
+      }]);
+      const sched = await db.saveScheduleEntry({
+        productionId: prodId, title: prod.seo.title,
+        publishTime: new Date().toISOString(), status: 'scheduled',
+        priority: 50, metadata: {}
+      });
+      await db.updateScheduleEntry({
+        ...sched,
+        status: 'published',
+        youtubeId: 'YT_LOC_123',
+        youtubeUrl: 'https://youtu.be/YT_LOC_123',
+        publishedAt: new Date().toISOString()
+      });
+
+      const mockAI = {
+        client: true, providerName: 'MockAI', model: 'mock-translator',
+        generateText: async () => JSON.stringify({
+          translatedTitle: 'Por qué terminó el Concorde',
+          translatedDescription: 'Análisis histórico de ingeniería.',
+          translatedTags: ['concorde', 'aviacion'],
+          scenes: [{ sceneId: 'sc1', translatedText: 'Solo se construyeron veinte Concordes.' }]
+        })
+      };
+      const mockVideoGen = {
+        lastNarrationResult: null,
+        generateTTSAudio: async (_text, outPath) => {
+          if (hasFFmpeg) {
+            await runFFmpeg(['-y', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=2', '-c:a', 'libmp3lame', outPath]);
+          } else {
+            await fs.writeFile(outPath, Buffer.alloc(1024, 2));
+          }
+          mockVideoGen.lastNarrationResult = { status: 'ready', path: outPath, provider: 'local_tts', model: 'kokoro', simulated: false };
+          return outPath;
+        },
+        isUsableAudioFile: async () => true
+      };
+      let updatedLocalizations = null;
+      let uploadedCaptionLang = null;
+      const mockYouTube = {
+        videos: {
+          list: async () => ({ data: { items: [{ id: 'YT_LOC_123', localizations: {} }] } }),
+          update: async ({ requestBody }) => { updatedLocalizations = requestBody.localizations; return { data: {} }; }
+        },
+        captions: {
+          insert: async ({ requestBody }) => { uploadedCaptionLang = requestBody.snippet.language; return { data: { id: 'cap_es_1' } }; }
+        }
+      };
+
+      const service = new LocalizationDubbingService(db, mockAI, mockVideoGen, null, {
+        dataRoot: path.join(dir, 'localizations'),
+        youtubeClient: mockYouTube
+      });
+      const loc = await service.createLocalization(prodId, { languageCode: 'es', generateDub: true });
+      if (loc.languageCode !== 'es' || !loc.captionsSrtPath || !loc.dubbedAudioPath) {
+        throw new Error('Localization package did not create translated captions and dubbed audio');
+      }
+      if (hasFFmpeg && !loc.dubbedVideoPath) {
+        throw new Error('Localization package did not mux standalone dubbed MP4');
+      }
+      if (!loc.handoffNotes?.includes('studio.youtube.com')) {
+        throw new Error('Missing YouTube Studio multi-audio handoff checklist');
+      }
+
+      // Cannot publish before separate human approval
+      let blocked = false;
+      try { await service.publishLocalization(loc.id, { confirmed: true }); } catch (_e) { blocked = true; }
+      if (!blocked) throw new Error('Unapproved localization must not publish');
+
+      const approved = await service.approveLocalization(loc.id, { confirmed: true });
+      if (approved.status !== 'approved') throw new Error('Localization approval failed');
+
+      const published = await service.publishLocalization(loc.id, { confirmed: true });
+      if (published.status !== 'published' || !updatedLocalizations?.es || uploadedCaptionLang !== 'es') {
+        throw new Error('Localized metadata and caption publishing failed');
+      }
+    } finally {
+      await db.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async testFeedSimulatorReceiptsAndDemo() {
+    const { YouTubeAutomationAgent } = require('./index');
+    const { parseArgs } = require('./bin/cli');
+
+    const parsedCli = parseArgs(['create', 'Why Concorde failed', '--short', '--recipe', 'faceless-history']);
+    if (parsedCli.command !== 'create' || !parsedCli.flags.short || parsedCli.flags.recipe !== 'faceless-history') {
+      throw new Error('CLI argument parser failed');
+    }
+
+    // Boot full agent in isolated interactive Demo Mode
+    const agent = new YouTubeAutomationAgent({ demoMode: true });
+    const ok = await agent.initialize();
+    if (!ok || !agent.demoMode || agent.setupRequired) {
+      throw new Error('Demo sandbox failed to initialize cleanly');
+    }
+
+    try {
+      const opps = await agent.radar.listOpportunities();
+      if (opps.length < 2) throw new Error('Demo sandbox did not seed outlier opportunities');
+
+      const feed = await agent.feedSimulator.simulateFeed('demo_prod_concorde', { includeLive: false });
+      if (feed.competitorSource !== 'layout_preview_only' || feed.competitors.length < 3) {
+        throw new Error('Feed simulator fallback layout failed');
+      }
+
+      const receipt = await agent.receipts.buildReceipt('demo_prod_concorde');
+      if (!receipt.svg.includes('<svg') || !receipt.svg.includes('RUN RECEIPT') || receipt.xPost.length > 280) {
+        throw new Error('Run Receipt SVG or X post output is invalid');
+      }
+
+      const pack = await agent.exportPack.buildExportPack('demo_prod_concorde', { writeFiles: false });
+      if (!pack.platforms.tiktok || !pack.platforms.xThread) {
+        throw new Error('Demo export pack failed');
+      }
+
+      // The search index and queue must agree with the saved review title.
+      const draft = await agent.db.getProductionBundle('demo_prod_concorde');
+      await agent.db.saveContentReview(draft.id, {
+        status: draft.review_status, qualityChecks: draft.qualityChecks,
+        editorData: { ...draft.editorData, title: 'Revised Concorde title' }
+      });
+
+      // Verify HTTP endpoints live on an ephemeral loopback port in Demo Mode
+      const server = await new Promise(resolve => {
+        const s = agent.app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      try {
+        const base = `http://127.0.0.1:${server.address().port}`;
+        const dashRes = await fetch(`${base}/api/dashboard`).then(r => r.json());
+        if (!dashRes.system?.demoMode || !dashRes.recipes?.length || !dashRes.opportunities?.length) {
+          throw new Error('Demo /api/dashboard missing demoMode, recipes, or opportunities');
+        }
+        const row = dashRes.pipeline.find(item => item.id === draft.id);
+        if (row?.title !== 'Revised Concorde title' || 'editor_data' in row) {
+          throw new Error('Dashboard should use the saved title without returning the raw review form');
+        }
+        const svgRes = await fetch(`${base}/api/content/demo_prod_concorde/receipt.svg`);
+        const svgBody = await svgRes.text();
+        if (svgRes.status !== 200 || !svgBody.includes('<svg')) {
+          throw new Error('GET /api/content/:id/receipt.svg failed');
+        }
+        const feedRes = await fetch(`${base}/api/content/demo_prod_concorde/feed-preview`).then(r => r.json());
+        if (!feedRes.success || !feedRes.result?.targetVideo) {
+          throw new Error('GET /api/content/:id/feed-preview failed');
+        }
+        const blockedPublish = await fetch(`${base}/publish/demo_prod_concorde`, { method: 'POST' });
+        if (blockedPublish.status !== 403) {
+          throw new Error(`Demo mode must block live /publish with 403, got ${blockedPublish.status}`);
+        }
+      } finally {
+        await new Promise(resolve => server.close(resolve));
+      }
+    } finally {
+      await agent.shutdown();
+      if (agent.demoAssetsDir) {
+        const fs = require('fs').promises;
+        await fs.rm(path.dirname(agent.demoAssetsDir), { recursive: true, force: true }).catch(() => {});
+      }
+    }
   }
 }
 

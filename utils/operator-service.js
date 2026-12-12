@@ -3,9 +3,10 @@ const axios = require('axios');
 const { Logger } = require('./logger');
 
 class OperatorService {
-  constructor(db) {
+  constructor(db, options = {}) {
     this.db = db;
-    this.logger = new Logger('OperatorService');
+    this.onNotify = typeof options.onNotify === 'function' ? options.onNotify : null;
+    this.logger = options.logger || new Logger('OperatorService');
   }
 
   async runQualityChecks(production, profile = {}) {
@@ -27,8 +28,10 @@ class OperatorService {
         tags.length >= 3 ? `${tags.length} tags provided` : 'Add at least 3 relevant tags', false),
       this.check('script', script.length >= 200,
         script.length >= 200 ? 'Script content is present' : 'Script is missing or unusually short'),
-      this.check('thumbnail', Boolean(thumbnail?.path),
-        thumbnail?.path ? 'Thumbnail asset is present' : 'Thumbnail asset is missing', false),
+      this.check('thumbnail', Boolean(thumbnail?.path && !thumbnail?.simulated),
+        thumbnail?.simulated
+          ? 'Thumbnail is a placeholder; no image was generated'
+          : thumbnail?.path ? 'Thumbnail asset is present' : 'Thumbnail asset is missing', false),
       this.check('video', Boolean(finalVideo?.path && !finalVideo?.simulated),
         finalVideo?.simulated
           ? 'Only a simulated video was produced'
@@ -160,6 +163,13 @@ class OperatorService {
     if (enabled === 'false') return null;
 
     const id = await this.db.createNotification(notification);
+    if (this.onNotify) {
+      try {
+        this.onNotify({ id, ...notification });
+      } catch (_error) {
+        // non-blocking SSE callback
+      }
+    }
     const webhookUrl = process.env.NOTIFICATION_WEBHOOK_URL;
     if (webhookUrl) {
       try {

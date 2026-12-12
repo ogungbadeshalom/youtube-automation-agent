@@ -2,17 +2,81 @@ const OpenAI = require('openai');
 const Replicate = require('replicate');
 const fs = require('fs').promises;
 const path = require('path');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
 const axios = require('axios');
 const sharp = require('sharp');
 const { Logger } = require('./logger');
-const { runFFmpeg, checkFFmpeg, ffmpegInstallHint } = require('./ffmpeg');
+const { runFFmpeg, getMediaDuration, checkFFmpeg, ffmpegInstallHint } = require('./ffmpeg');
 const { MediaGenerationService } = require('./media-generation-service');
+const { StockBRollService } = require('./stock-broll-service');
+const { buildBurnFilter } = require('./kinetic-captions-service');
+const {
+  isLoudnormEnabled,
+  buildLoudnormFilter,
+  applyPronunciationLexicon
+} = require('./audio-mastering-service');
+
+const execFileAsync = promisify(execFile);
+const DEFAULT_OPENAI_IMAGE_MODEL = 'gpt-image-2.6-flare';
+
+// Turns an image provider SDK error into one readable line that leads with the
+// fix when the cause is recognisable. @google/genai puts the raw JSON error
+// body in error.message, which is unreadable on a console.
+function describeImageProviderError(provider, model, error) {
+  const raw = String(error?.message || error || 'Unknown error');
+  let status = Number(error?.status) || null;
+  let code = String(error?.code || '');
+  let detail = raw;
+  try {
+    const body = JSON.parse(raw.slice(raw.indexOf('{')));
+    if (body?.error) {
+      status = status || Number(body.error.code) || null;
+      code = body.error.status || code;
+      detail = body.error.message || raw;
+    }
+  } catch (_error) { /* not a JSON error body */ }
+
+  const text = `${code} ${detail}`;
+  let fix = null;
+  if (provider === 'Gemini') {
+    if (/limit:\s*0\b/i.test(text) || (status === 429 && /free.?tier/i.test(text))) {
+      fix = `this key has no quota for ${model}. Gemini image models are not on the free tier: turn on billing for the Google Cloud project that owns this API key (AI Studio → API keys → Set up billing). A paid account does not help if the key belongs to a different project.`;
+    } else if (status === 429 || /RESOURCE_EXHAUSTED/i.test(code)) {
+      fix = 'Gemini rate-limited this key. Wait a minute and retry, or raise the project quota.';
+    } else if (/API key not valid|API key expired|API_KEY_INVALID/i.test(text)) {
+      fix = 'the Gemini API key was rejected. Create a new key in Google AI Studio and save it in Settings.';
+    } else if (/location is not supported|user location/i.test(text)) {
+      fix = 'Gemini image generation is not available in your region for this key.';
+    } else if (status === 404 || /NOT_FOUND|not supported for generateContent/i.test(text)) {
+      fix = `${model} is not available to this key. Set GEMINI_IMAGE_MODEL to an image model your key can use (for example gemini-3.1-flash-image).`;
+    } else if (status === 403 || /PERMISSION_DENIED|SERVICE_DISABLED/i.test(text)) {
+      fix = "this key's Google Cloud project cannot call the Gemini API. Enable the Generative Language API for that project, or create the key in Google AI Studio.";
+    }
+  } else if (provider === 'OpenAI') {
+    if (status === 401 || /invalid_api_key|Incorrect API key/i.test(text)) {
+      fix = 'the OpenAI API key was rejected. Check the key in Settings.';
+    } else if (/insufficient_quota|billing/i.test(text)) {
+      fix = 'the OpenAI account has no remaining credit. Add billing at platform.openai.com.';
+    } else if (status === 403 && /verif/i.test(text)) {
+      fix = `${model} requires a verified OpenAI organization (platform.openai.com → Settings → Organization → Verify).`;
+    } else if (status === 429) {
+      fix = 'OpenAI rate-limited this key. Wait a minute and retry.';
+    }
+  }
+
+  const label = [status, code && code !== String(status) ? code : null].filter(Boolean).join(' ');
+  const summary = `${provider} image generation (${model}) failed${label ? ` [${label}]` : ''}.`;
+  const shortDetail = detail.replace(/\s+/g, ' ').trim().slice(0, 220);
+  return fix ? `${summary} Fix: ${fix} Details: ${shortDetail}` : `${summary} ${shortDetail}`;
+}
 
 class AIVideoGenerator {
   constructor(credentials, options = {}) {
     this.logger = new Logger('AIVideoGenerator');
     const resolvedCredentials = credentials?.credentials || credentials || {};
     this.db = options.db || null;
+    this.getMediaDuration = options.getMediaDuration || getMediaDuration;
     this.lastVideoResult = null;
     this.lastNarrationResult = null;
     
@@ -49,65 +113,276 @@ class AIVideoGenerator {
     // ElevenLabs configuration
     this.elevenLabsApiKey = resolvedCredentials.elevenLabs?.apiKey || process.env.ELEVENLABS_API_KEY;
     this.elevenLabsVoiceId = resolvedCredentials.elevenLabs?.voiceId || process.env.ELEVENLABS_VOICE_ID;
-    this.elevenLabsModel = process.env.ELEVENLABS_TTS_MODEL || 'eleven_v3';
-    
-    // Azure Speech configuration
-    this.azureSpeechKey = resolvedCredentials.azure?.speechKey || process.env.AZURE_SPEECH_KEY;
-    this.azureSpeechRegion = resolvedCredentials.azure?.speechRegion || process.env.AZURE_SPEECH_REGION;
+    this.elevenLabsModel = process.env.ELEVENLABS_TTS_MODEL || 'eleven_v4';
+
+    // Local / zero-key TTS configuration (Kokoro / OpenedAI Speech / Edge-TTS / Piper)
+    this.localTtsUrl = resolvedCredentials.localTts?.baseURL || process.env.KOKORO_TTS_URL || process.env.LOCAL_TTS_URL || null;
+    this.localTtsVoice = resolvedCredentials.localTts?.voice || process.env.LOCAL_TTS_VOICE || process.env.KOKORO_TTS_VOICE || 'af_heart';
+    this.localTtsModel = resolvedCredentials.localTts?.model || process.env.LOCAL_TTS_MODEL || 'kokoro';
+    this.edgeTtsVoice = resolvedCredentials.edgeTts?.voice || process.env.EDGE_TTS_VOICE || null;
+    this.piperModelPath = resolvedCredentials.piper?.modelPath || process.env.PIPER_MODEL_PATH || null;
+
+    // Free stock B-roll (Pexels / Pixabay) and background music defaults
+    this.stockBRoll = options.stockBRoll || new StockBRollService(resolvedCredentials, { logger: this.logger });
+    this.lastStockAssets = [];
+
     this.mediaGeneration = options.mediaGeneration || (this.db
       ? new MediaGenerationService(this.db, resolvedCredentials, { logger: this.logger })
       : null);
   }
 
-  async generateTTSAudio(text, outputPath) {
-    this.logger.info('Generating TTS audio...');
-    this.lastNarrationResult = null;
-    let provider = 'simulation';
-    let model = null;
-
-    try {
-      let generatedPath;
-      if (this.elevenLabsApiKey && this.elevenLabsVoiceId) {
-        provider = 'elevenlabs';
-        model = this.elevenLabsModel;
-        generatedPath = await this.generateElevenLabsTTS(text, outputPath);
-      } else if (this.openai) {
-        provider = 'openai';
-        model = 'gpt-4o-mini-tts';
-        generatedPath = await this.generateOpenAITTS(text, outputPath);
-      } else if (this.gemini) {
-        provider = 'gemini';
-        model = process.env.GEMINI_TTS_MODEL || 'gemini-3.1-flash-tts-preview';
-        generatedPath = await this.generateGeminiTTS(text, outputPath);
-      } else {
-        generatedPath = await this.simulateTTSGeneration(text, outputPath);
-      }
-
-      const usable = await this.isUsableAudioFile(generatedPath);
-      this.lastNarrationResult = {
-        status: usable ? 'ready' : 'unavailable',
-        path: generatedPath,
-        provider,
-        model,
-        externalTaskId: null,
-        generatedAt: new Date().toISOString(),
-        simulated: !usable,
-        cost: { provider, amount: null, currency: null, invoiceRequired: provider !== 'simulation' }
-      };
-      return generatedPath;
-    } catch (error) {
-      this.lastNarrationResult = {
-        status: 'failed', path: null, provider, model, externalTaskId: null,
-        generatedAt: new Date().toISOString(), simulated: false, error: error.message,
-        cost: { provider, amount: null, currency: null, invoiceRequired: provider !== 'simulation' }
-      };
-      this.logger.error('TTS generation failed:', error);
-      throw error;
-    }
+  async getStudioMediaSettings() {
+    const stored = this.db?.getAllSettings ? await this.db.getAllSettings() : {};
+    return {
+      stored,
+      ttsProvider: String(process.env.TTS_PROVIDER || stored.tts_provider || 'auto').trim().toLowerCase(),
+      ttsVoice: String(stored.tts_voice || '').trim() || null,
+      captionStyle: String(process.env.DEFAULT_CAPTION_STYLE || stored.default_caption_style || 'clean-bottom').trim(),
+      motionEffect: String(process.env.VIDEO_MOTION_EFFECT || stored.video_motion_effect || 'kenburns').trim().toLowerCase(),
+      stockBrollEnabled: String(process.env.STOCK_BROLL_ENABLED ?? stored.stock_broll_enabled ?? 'true').toLowerCase() !== 'false',
+      bgmPath: process.env.BGM_TRACK_PATH || stored.bgm_track_path || null,
+      bgmVolume: Number(process.env.BGM_VOLUME ?? stored.bgm_volume ?? 0.16),
+      loudnorm: isLoudnormEnabled(stored),
+      pronunciationLexicon: process.env.PRONUNCIATION_LEXICON || stored.pronunciation_lexicon || ''
+    };
   }
 
-  async generateElevenLabsTTS(text, outputPath) {
-    const url = `https://api.elevenlabs.io/v1/text-to-speech/${this.elevenLabsVoiceId}`;
+  listTTSProviders() {
+    const openaiModel = process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts';
+    const geminiModel = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
+    return [
+      { id: 'elevenlabs', label: 'ElevenLabs', model: this.elevenLabsModel, available: Boolean(this.elevenLabsApiKey && this.elevenLabsVoiceId) },
+      { id: 'gemini', label: 'Google Gemini TTS', model: geminiModel, available: Boolean(this.gemini) },
+      { id: 'openai', label: 'OpenAI TTS (retires legacy HTTP Jan 2027)', model: openaiModel, available: Boolean(this.openai) },
+      { id: 'local_tts', label: 'Local OpenAI-Compatible TTS (Kokoro)', model: this.localTtsModel, available: Boolean(this.localTtsUrl) },
+      { id: 'edge_tts', label: 'Edge-TTS CLI', model: this.edgeTtsVoice || 'en-US-AndrewNeural', available: Boolean(this.edgeTtsVoice) },
+      { id: 'piper', label: 'Piper Local TTS', model: this.piperModelPath ? path.basename(this.piperModelPath) : 'piper', available: Boolean(this.piperModelPath) }
+    ];
+  }
+
+  buildTTSCandidates(preferred = 'auto', voiceOverride = null) {
+    const openaiModel = process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts';
+    const geminiModel = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
+    const pool = [];
+    if (this.elevenLabsApiKey && this.elevenLabsVoiceId) {
+      pool.push({
+        id: 'elevenlabs',
+        model: this.elevenLabsModel,
+        localFree: false,
+        run: (spoken, out) => this.generateElevenLabsTTS(spoken, out, voiceOverride)
+      });
+    }
+    if (this.gemini) {
+      pool.push({
+        id: 'gemini',
+        model: geminiModel,
+        localFree: false,
+        run: (spoken, out) => this.generateGeminiTTS(spoken, out, voiceOverride)
+      });
+    }
+    if (this.openai) {
+      pool.push({
+        id: 'openai',
+        model: openaiModel,
+        localFree: false,
+        run: (spoken, out) => this.generateOpenAITTS(spoken, out, voiceOverride)
+      });
+    }
+    if (this.localTtsUrl) {
+      pool.push({
+        id: 'local_tts',
+        model: this.localTtsModel,
+        localFree: true,
+        run: (spoken, out) => this.generateLocalOpenAITTS(spoken, out, voiceOverride)
+      });
+    }
+    if (this.edgeTtsVoice) {
+      pool.push({
+        id: 'edge_tts',
+        model: voiceOverride || this.edgeTtsVoice,
+        localFree: true,
+        run: (spoken, out) => this.generateEdgeTTS(spoken, out, voiceOverride)
+      });
+    }
+    if (this.piperModelPath) {
+      pool.push({
+        id: 'piper',
+        model: path.basename(this.piperModelPath),
+        localFree: true,
+        run: (spoken, out) => this.generatePiperTTS(spoken, out)
+      });
+    }
+
+    const pref = String(preferred || 'auto').toLowerCase();
+    if (pref === 'local') {
+      const localFirst = pool.filter(item => item.localFree);
+      const rest = pool.filter(item => !item.localFree);
+      return [...localFirst, ...rest];
+    }
+    if (pref && pref !== 'auto') {
+      const chosen = pool.filter(item => item.id === pref);
+      const rest = pool.filter(item => item.id !== pref);
+      return [...chosen, ...rest];
+    }
+    return pool;
+  }
+
+  describeTTSError(providerId, model, error) {
+    const raw = String(error?.message || error || 'Unknown TTS error').replace(/\s+/g, ' ').trim().slice(0, 220);
+    if (providerId === 'openai' && /404|model_not_found|deprecat|retir|not supported/i.test(raw)) {
+      return `OpenAI TTS (${model}) failed: legacy HTTP TTS models are retiring in January 2027 — configure Gemini TTS (GEMINI_API_KEY), ElevenLabs, or local Kokoro TTS. Details: ${raw}`;
+    }
+    return `${providerId} (${model}) failed: ${raw}`;
+  }
+
+  async generateTTSAudio(text, outputPath, options = {}) {
+    this.logger.info('Generating TTS audio...');
+    this.lastNarrationResult = null;
+    const settings = await this.getStudioMediaSettings();
+    const lexicon = options.pronunciationLexicon !== undefined ? options.pronunciationLexicon : settings.pronunciationLexicon;
+    const spokenText = applyPronunciationLexicon(text, lexicon);
+    const preferred = options.ttsProvider || settings.ttsProvider || 'auto';
+    const voiceOverride = options.ttsVoice || settings.ttsVoice || null;
+    const candidates = this.buildTTSCandidates(preferred, voiceOverride);
+
+    if (!candidates.length) {
+      const generatedPath = await this.simulateTTSGeneration(spokenText, outputPath);
+      this.lastNarrationResult = {
+        status: 'unavailable',
+        path: generatedPath,
+        provider: 'simulation',
+        model: null,
+        externalTaskId: null,
+        generatedAt: new Date().toISOString(),
+        simulated: true,
+        lexiconApplied: spokenText !== String(text ?? ''),
+        cost: { provider: 'simulation', amount: 0, currency: 'USD', invoiceRequired: false }
+      };
+      return generatedPath;
+    }
+
+    const ordered = options.allowFallback === false ? candidates.slice(0, 1) : candidates;
+    const providerFailures = [];
+    for (const [index, candidate] of ordered.entries()) {
+      try {
+        const generatedPath = await candidate.run(spokenText, outputPath);
+        const usable = await this.isUsableAudioFile(generatedPath);
+        if (!usable) {
+          throw new Error('Provider returned an empty or unusable audio file');
+        }
+        this.lastNarrationResult = {
+          status: 'ready',
+          path: generatedPath,
+          provider: candidate.id,
+          model: candidate.model,
+          externalTaskId: null,
+          generatedAt: new Date().toISOString(),
+          simulated: false,
+          lexiconApplied: spokenText !== String(text ?? ''),
+          fallbackFrom: index > 0 ? ordered[0].id : null,
+          providerFailures,
+          cost: {
+            provider: candidate.id,
+            amount: candidate.localFree ? 0 : null,
+            currency: candidate.localFree ? 'USD' : null,
+            invoiceRequired: !candidate.localFree
+          }
+        };
+        return generatedPath;
+      } catch (error) {
+        const summary = this.describeTTSError(candidate.id, candidate.model, error);
+        providerFailures.push(summary);
+        if (index < ordered.length - 1) {
+          this.logger.warn(`${summary} Falling back to ${ordered[index + 1].id}.`);
+        }
+      }
+    }
+
+    const primary = ordered[0];
+    const finalMessage = providerFailures.join(' | ');
+    this.lastNarrationResult = {
+      status: 'failed',
+      path: null,
+      provider: primary.id,
+      model: primary.model,
+      externalTaskId: null,
+      generatedAt: new Date().toISOString(),
+      simulated: false,
+      error: finalMessage,
+      providerFailures,
+      cost: { provider: primary.id, amount: null, currency: null, invoiceRequired: !primary.localFree }
+    };
+    const finalError = new Error(finalMessage);
+    finalError.providerFailures = providerFailures;
+    this.logger.error('TTS generation failed across all configured providers:', finalError);
+    throw finalError;
+  }
+
+  async generateLocalOpenAITTS(text, outputPath, voiceOverride = null) {
+    const base = String(this.localTtsUrl || '').replace(/\/+$/, '');
+    const endpoint = /\/audio\/speech$/i.test(base)
+      ? base
+      : /\/v1$/i.test(base)
+        ? `${base}/audio/speech`
+        : `${base}/v1/audio/speech`;
+    const response = await axios({
+      method: 'POST',
+      url: endpoint,
+      data: {
+        model: this.localTtsModel,
+        voice: voiceOverride || this.localTtsVoice,
+        input: text,
+        response_format: 'mp3'
+      },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(process.env.LOCAL_TTS_API_KEY ? { Authorization: `Bearer ${process.env.LOCAL_TTS_API_KEY}` } : {})
+      },
+      responseType: 'arraybuffer',
+      timeout: 120000
+    });
+    const buffer = Buffer.from(response.data);
+    if (!buffer.length) {
+      throw new Error('Local TTS endpoint returned empty audio');
+    }
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
+    await fs.writeFile(outputPath, buffer);
+    this.logger.info(`Local TTS generation complete (${this.localTtsModel})`);
+    return outputPath;
+  }
+
+  async generateEdgeTTS(text, outputPath, voiceOverride = null) {
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
+    const voice = voiceOverride || this.edgeTtsVoice || 'en-US-AndrewNeural';
+    await execFileAsync('edge-tts', ['--voice', voice, '--text', text, '--write-media', outputPath], {
+      timeout: 120000
+    });
+    this.logger.info(`Edge-TTS generation complete (${voice})`);
+    return outputPath;
+  }
+
+  async generatePiperTTS(text, outputPath) {
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
+    const wavPath = outputPath.replace(/\.[^.]+$/, '.wav');
+    await new Promise((resolve, reject) => {
+      const child = execFile('piper', ['--model', this.piperModelPath, '--output_file', wavPath], { timeout: 120000 }, error => {
+        if (error) reject(error);
+        else resolve();
+      });
+      child.stdin.write(String(text || ''));
+      child.stdin.end();
+    });
+    if (wavPath !== outputPath) {
+      await runFFmpeg(['-y', '-i', wavPath, '-c:a', 'libmp3lame', '-b:a', '192k', outputPath]);
+      await fs.unlink(wavPath).catch(() => {});
+    }
+    this.logger.info('Piper local TTS generation complete');
+    return outputPath;
+  }
+
+  async generateElevenLabsTTS(text, outputPath, voiceOverride = null) {
+    const voiceId = voiceOverride || this.elevenLabsVoiceId;
+    const url = `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`;
     
     const data = {
       text: text,
@@ -144,24 +419,27 @@ class AIVideoGenerator {
     });
   }
 
-  async generateOpenAITTS(text, outputPath) {
+  async generateOpenAITTS(text, outputPath, voiceOverride = null) {
+    const model = process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts';
+    const voice = voiceOverride || process.env.OPENAI_TTS_VOICE || 'coral';
     const response = await this.openai.audio.speech.create({
-      model: "gpt-4o-mini-tts",
-      voice: "coral",
+      model,
+      voice,
       input: text,
       speed: 1.0
     });
 
     const buffer = Buffer.from(await response.arrayBuffer());
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
     await fs.writeFile(outputPath, buffer);
 
-    this.logger.info('OpenAI TTS generation complete');
+    this.logger.info(`OpenAI TTS generation complete (${model})`);
     return outputPath;
   }
 
-  async generateGeminiTTS(text, outputPath) {
-    const model = process.env.GEMINI_TTS_MODEL || 'gemini-3.1-flash-tts-preview';
-    const voiceName = process.env.GEMINI_TTS_VOICE || 'Kore';
+  async generateGeminiTTS(text, outputPath, voiceOverride = null) {
+    const model = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
+    const voiceName = voiceOverride || process.env.GEMINI_TTS_VOICE || 'Kore';
 
     const response = await this.gemini.models.generateContent({
       model,
@@ -195,7 +473,19 @@ class AIVideoGenerator {
     this.logger.info(`Generating ${count} visual assets with style: ${style}`);
 
     try {
+      const studioSettings = await this.getStudioMediaSettings();
       if (!this.openai && !this.gemini) {
+        if (this.stockBRoll?.isAvailable() && studioSettings.stockBrollEnabled) {
+          const stockPhotos = await this.stockBRoll.fetchForScenes([prompt], {
+            mediaType: 'photo',
+            orientation: 'landscape',
+            maxClips: count
+          });
+          if (stockPhotos.length) {
+            this.lastStockAssets.push(...stockPhotos);
+            return stockPhotos.map(item => item.localPath);
+          }
+        }
         return await this.simulateVisualAssets(prompt, style, count);
       }
 
@@ -219,20 +509,48 @@ class AIVideoGenerator {
   async generateImage(prompt, imagePath) {
     await fs.mkdir(path.dirname(imagePath), { recursive: true });
 
+    const providers = [];
     if (this.openai) {
-      return await this.generateOpenAIImage(prompt, imagePath);
+      providers.push({ name: 'OpenAI', model: this.openaiImageModel(), run: () => this.generateOpenAIImage(prompt, imagePath) });
     }
-
     if (this.gemini) {
-      return await this.generateGeminiImage(prompt, imagePath);
+      providers.push({ name: 'Gemini', model: this.geminiImageModel(), run: () => this.generateGeminiImage(prompt, imagePath) });
+    }
+    if (!providers.length) {
+      throw new Error('No image generation provider configured');
     }
 
-    throw new Error('No image generation provider configured');
+    // Try every configured provider before giving up, so a broken OpenAI key
+    // does not hide a working Gemini key (or the reverse).
+    const failures = [];
+    for (const [index, provider] of providers.entries()) {
+      try {
+        return await provider.run();
+      } catch (error) {
+        const description = describeImageProviderError(provider.name, provider.model, error);
+        failures.push(description);
+        if (index < providers.length - 1) {
+          this.logger.warn(`${description} Trying ${providers[index + 1].name} instead.`);
+        }
+      }
+    }
+
+    const error = new Error(failures.join(' | '));
+    error.providerFailures = failures;
+    throw error;
+  }
+
+  openaiImageModel() {
+    return process.env.OPENAI_IMAGE_MODEL || DEFAULT_OPENAI_IMAGE_MODEL;
+  }
+
+  geminiImageModel() {
+    return process.env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-image';
   }
 
   async generateOpenAIImage(prompt, imagePath) {
     const response = await this.openai.images.generate({
-      model: "gpt-image-2",
+      model: this.openaiImageModel(),
       prompt: prompt,
       n: 1,
       size: "1536x1024",
@@ -250,7 +568,7 @@ class AIVideoGenerator {
   }
 
   async generateGeminiImage(prompt, imagePath) {
-    const model = process.env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-image';
+    const model = this.geminiImageModel();
 
     const response = await this.gemini.models.generateContent({
       model,
@@ -301,7 +619,8 @@ class AIVideoGenerator {
       abstract: "abstract art, geometric shapes, gradient colors, artistic composition"
     };
 
-    const enhancement = styleEnhancements[style] || styleEnhancements.ethereal;
+    const normalizedStyle = String(style || '').trim().toLowerCase();
+    const enhancement = styleEnhancements[normalizedStyle] || String(style || '').trim() || styleEnhancements.ethereal;
     return `${prompt}, ${enhancement}, high quality, 16:9 aspect ratio, digital art`;
   }
 
@@ -357,8 +676,74 @@ class AIVideoGenerator {
         }
       }
 
-      const produced = await this.generateSlideshowVideo(script, visualAssets, audioPath, outputPath);
-      this.lastVideoResult = { requestedProvider: 'slideshow', actualProvider: 'slideshow', model: 'local-ffmpeg', mode: 'slideshow', generatedSeconds: 0, tasks: [], scenes: [] };
+      // Optional free stock B-roll video clips (Pexels / Pixabay) when configured
+      const studioSettings = await this.getStudioMediaSettings();
+      if (this.stockBRoll?.isAvailable() && studioSettings.stockBrollEnabled) {
+        const prompts = [
+          script?.hook?.text || script?.title,
+          ...((script?.mainContent?.sections || []).map(section => `${section.title || ''} ${typeof section.content === 'string' ? section.content : ''}`))
+        ].filter(Boolean);
+        const stockClips = await this.stockBRoll.fetchForScenes(prompts, {
+          mediaType: 'video',
+          orientation: options.orientation || 'landscape',
+          maxClips: Math.min(6, Math.max(2, prompts.length))
+        });
+        if (stockClips.length) {
+          this.lastStockAssets = stockClips;
+          const totalSeconds = this.parseDurationSeconds(options.estimatedDuration || this.calculateScriptDuration(script));
+          const perClip = Math.max(4, totalSeconds / stockClips.length);
+          const segments = stockClips.map(clip => ({
+            type: 'video',
+            path: clip.localPath,
+            duration: Math.min(clip.duration || perClip, perClip)
+          }));
+          const produced = await this.generateHybridVideo(
+            segments.map((seg, index) => ({ ...seg, index, label: `Stock ${index + 1}` })),
+            visualAssets,
+            audioPath,
+            outputPath,
+            totalSeconds,
+            options
+          );
+          this.lastVideoResult = {
+            requestedProvider: 'stock_broll',
+            actualProvider: stockClips[0].provider,
+            model: `${stockClips[0].provider}-stock-video`,
+            mode: 'stock_broll',
+            generatedSeconds: 0,
+            stockAssets: stockClips.map(clip => ({
+              provider: clip.provider,
+              externalId: clip.externalId,
+              sourceUrl: clip.sourceUrl,
+              creator: clip.creator,
+              license: clip.license,
+              localPath: clip.localPath
+            })),
+            tasks: [],
+            scenes: stockClips.map((clip, index) => ({
+              index, label: `Stock B-roll ${index + 1}`, prompt: clip.query, duration: clip.duration,
+              path: clip.localPath, provider: clip.provider, model: 'stock-video'
+            }))
+          };
+          return produced;
+        }
+      }
+
+      const effectiveMotion = options.motionEffect || studioSettings.motionEffect || 'kenburns';
+      const produced = await this.generateSlideshowVideo(script, visualAssets, audioPath, outputPath, {
+        ...options,
+        motionEffect: effectiveMotion
+      });
+      this.lastVideoResult = {
+        requestedProvider: 'slideshow',
+        actualProvider: 'slideshow',
+        model: 'local-ffmpeg',
+        mode: 'slideshow',
+        motionEffect: effectiveMotion,
+        generatedSeconds: 0,
+        tasks: [],
+        scenes: []
+      };
       return produced;
     } catch (error) {
       // The Logger's console line only shows the message string, so put the real
@@ -386,7 +771,7 @@ class AIVideoGenerator {
     }
   }
 
-  async generateHybridVideo(clips, visualAssets, audioPath, outputPath, totalDuration) {
+  async generateHybridVideo(clips, visualAssets, audioPath, outputPath, totalDuration, options = {}) {
     if (!(await checkFFmpeg())) throw new Error(ffmpegInstallHint());
     const validImages = await this.filterLocalImageAssets(visualAssets);
     const segments = clips.map(clip => ({ type: 'video', path: clip.path, duration: clip.duration }));
@@ -400,7 +785,7 @@ class AIVideoGenerator {
 
     const visualPath = outputPath.replace(/\.mp4$/i, '_hybrid_visual.mp4');
     await this.renderMediaTimeline(segments, visualPath);
-    await this.addAudioToVideo(visualPath, audioPath, outputPath, { loopVideo: true });
+    await this.addAudioToVideo(visualPath, audioPath, outputPath, { ...options, loopVideo: true });
     await fs.unlink(visualPath).catch(() => {});
     return outputPath;
   }
@@ -408,8 +793,11 @@ class AIVideoGenerator {
   async renderMediaTimeline(segments, outputPath) {
     const args = ['-y'];
     for (const segment of segments) {
-      if (segment.type === 'image') args.push('-loop', '1', '-t', Number(segment.duration).toFixed(2), '-framerate', '30', '-i', segment.path);
-      else args.push('-stream_loop', '-1', '-i', segment.path);
+      const duration = Number(segment.duration).toFixed(2);
+      if (segment.type === 'image') args.push('-loop', '1', '-t', duration, '-framerate', '30', '-i', segment.path);
+      // Loop short clips to fill their slot, but bound the input: an unbounded
+      // -stream_loop keeps FFmpeg decoding long after trim has what it needs.
+      else args.push('-stream_loop', '-1', '-t', duration, '-i', segment.path);
     }
     const filters = segments.map((segment, index) =>
       `[${index}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,fps=30,format=yuv420p,trim=duration=${Number(segment.duration).toFixed(2)},setpts=PTS-STARTPTS[v${index}]`
@@ -465,7 +853,7 @@ class AIVideoGenerator {
     return outputPath;
   }
 
-  async generateSlideshowVideo(script, visualAssets, audioPath, outputPath) {
+  async generateSlideshowVideo(script, visualAssets, audioPath, outputPath, options = {}) {
     this.logger.info('Creating slideshow video...');
 
     if (!(await checkFFmpeg())) {
@@ -489,7 +877,7 @@ class AIVideoGenerator {
       await page.waitForTimeout(1000); // Wait for assets to load
 
       // Capture ONE still per slide instead of screenshotting at 30fps —
-      // FFmpeg turns the stills into a crossfaded video in seconds.
+      // FFmpeg turns the stills into a Ken Burns motion video with crossfades.
       const slideCount = await page.evaluate(() => document.querySelectorAll('.slide').length);
       await fs.mkdir(slidesDir, { recursive: true });
 
@@ -507,11 +895,13 @@ class AIVideoGenerator {
       }
 
       const videoPath = outputPath.replace('.mp4', '_visual.mp4');
-      const duration = this.calculateScriptDuration(script);
-      await this.renderSlidesToVideo(stills, duration, videoPath);
+      const duration = await this.resolveSlideshowDuration(script, audioPath);
+      await this.renderSlidesToVideo(stills, duration, videoPath, {
+        motionEffect: options.motionEffect || process.env.VIDEO_MOTION_EFFECT || 'kenburns'
+      });
 
-      // Add audio
-      await this.addAudioToVideo(videoPath, audioPath, outputPath);
+      // Add audio (plus optional auto-ducked background music & burned captions)
+      await this.addAudioToVideo(videoPath, audioPath, outputPath, options);
 
       return outputPath;
     } finally {
@@ -520,15 +910,93 @@ class AIVideoGenerator {
     }
   }
 
-  async renderSlidesToVideo(stills, totalDuration, videoPath) {
+  async resolveSlideshowDuration(script, audioPath) {
+    try {
+      return (await this.getMediaDuration(audioPath)) + 0.5;
+    } catch (error) {
+      this.logger.warn(`Could not read narration duration, falling back to word-count estimate: ${error.message}`);
+      return this.calculateScriptDuration(script);
+    }
+  }
+
+  buildKenBurnsFilter(inputIndex, frames, width, height, variant = 0) {
+    const safeFrames = Math.max(30, Math.round(frames));
+    const mode = variant % 3;
+    let zoompan;
+    if (mode === 0) {
+      zoompan = `zoompan=z='min(zoom+0.0006,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${width}x${height}:fps=30`;
+    } else if (mode === 1) {
+      zoompan = `zoompan=z='if(lte(on,1),1.10,max(1.0,zoom-0.0006))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${width}x${height}:fps=30`;
+    } else {
+      zoompan = `zoompan=z='1.06':x='(iw-iw/zoom)*(on/${safeFrames})':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${width}x${height}:fps=30`;
+    }
+    return `[${inputIndex}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},${zoompan},setpts=PTS-STARTPTS,setsar=1,format=yuv420p[s${inputIndex}]`;
+  }
+
+  async renderSlidesToVideo(stills, totalDuration, videoPath, options = {}) {
     if (stills.length === 0) {
       throw new Error('No slides to render');
     }
 
     const fade = 0.5;
-    const perSlide = Math.max(2, totalDuration / stills.length);
+    const overlapDuration = fade * Math.max(0, stills.length - 1);
+    const perSlide = Math.max(2, (totalDuration + overlapDuration) / stills.length);
+    const motionEffect = String(options.motionEffect || process.env.VIDEO_MOTION_EFFECT || 'kenburns').toLowerCase();
+    const useKenBurns = motionEffect !== 'static';
+
+    let width = 1920;
+    let height = 1080;
+    try {
+      const meta = await sharp(stills[0]).metadata();
+      if (meta.width && meta.height) {
+        width = meta.width % 2 === 0 ? meta.width : meta.width - 1;
+        height = meta.height % 2 === 0 ? meta.height : meta.height - 1;
+      }
+    } catch (_error) { /* keep 1920x1080 default */ }
 
     const args = ['-y'];
+    const filters = [];
+
+    if (useKenBurns) {
+      const frames = Math.max(30, Math.round(perSlide * 30));
+      for (let i = 0; i < stills.length; i++) {
+        args.push('-i', stills[i]);
+        filters.push(this.buildKenBurnsFilter(i, frames, width, height, i));
+      }
+      if (stills.length === 1) {
+        args.push(
+          '-filter_complex', filters.join(';'),
+          '-map', '[s0]',
+          '-c:v', 'libx264',
+          '-preset', 'veryfast',
+          '-r', '30',
+          videoPath
+        );
+        await runFFmpeg(args);
+        return videoPath;
+      }
+      let prev = '[s0]';
+      const transitions = ['fade', 'smoothleft', 'dissolve', 'smoothright'];
+      for (let i = 1; i < stills.length; i++) {
+        const out = `[v${i}]`;
+        const offset = (i * (perSlide - fade)).toFixed(2);
+        const transition = transitions[(i - 1) % transitions.length];
+        filters.push(`${prev}[s${i}]xfade=transition=${transition}:duration=${fade}:offset=${offset}${out}`);
+        prev = out;
+      }
+      filters.push(`${prev}format=yuv420p[vfinal]`);
+      args.push(
+        '-filter_complex', filters.join(';'),
+        '-map', '[vfinal]',
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-r', '30',
+        videoPath
+      );
+      await runFFmpeg(args);
+      return videoPath;
+    }
+
     for (const still of stills) {
       args.push('-loop', '1', '-t', perSlide.toFixed(2), '-framerate', '30', '-i', still);
     }
@@ -540,7 +1008,6 @@ class AIVideoGenerator {
     }
 
     // Chain crossfades: transition k starts fade seconds before slide k ends
-    const filters = [];
     let prev = '[0:v]';
     for (let i = 1; i < stills.length; i++) {
       const out = `[v${i}]`;
@@ -623,6 +1090,8 @@ class AIVideoGenerator {
         }
         
         .content {
+            position: relative;
+            z-index: 2;
             text-align: center;
             color: white;
             max-width: 80%;
@@ -653,10 +1122,20 @@ class AIVideoGenerator {
             width: 100%;
             height: 100%;
             object-fit: cover;
-            opacity: 0.3;
-            z-index: -1;
+            z-index: 0;
         }
-        
+
+        /* Darkens the image just enough to keep the slide text readable */
+        .scrim {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(180deg, rgba(0,0,0,0.15) 0%, rgba(0,0,0,0.6) 100%);
+            z-index: 1;
+        }
+
         .particles {
             position: absolute;
             top: 0;
@@ -685,20 +1164,19 @@ class AIVideoGenerator {
     
     <!-- Title Slide -->
     <div class="slide active">
-        ${visualAssets[0] ? `<img class="background-image" src="${visualAssets[0]}" />` : ''}
+        ${visualAssets[0] ? `<img class="background-image" src="${visualAssets[0]}" /><div class="scrim"></div>` : ''}
         <div class="content">
             <h1>${script.title}</h1>
-            <p>Ethereal Dreamscript</p>
         </div>
     </div>
-    
+
     ${this.generateContentSlides(script, visualAssets).join('')}
-    
+
     <!-- Subscribe Slide -->
     <div class="slide">
         <div class="content">
-            <h2>✨ Subscribe for More Stories ✨</h2>
-            <p>New content daily at 2:00 PM</p>
+            <h2>Thanks for watching</h2>
+            <p>Subscribe for more videos like this</p>
         </div>
     </div>
     
@@ -743,7 +1221,7 @@ class AIVideoGenerator {
         
         slides.push(`
         <div class="slide">
-            ${visualAssets[assetIndex] ? `<img class="background-image" src="${visualAssets[assetIndex]}" />` : ''}
+            ${visualAssets[assetIndex] ? `<img class="background-image" src="${visualAssets[assetIndex]}" /><div class="scrim"></div>` : ''}
             <div class="content">
                 <h2>${section.title}</h2>
                 ${this.formatSectionContent(section)}
@@ -768,11 +1246,20 @@ class AIVideoGenerator {
       ).join('');
     }
     
+    // Script writers store spoken lines as an array of strings
+    if (Array.isArray(section.content)) {
+      return section.content
+        .filter(line => typeof line === 'string' && line.trim())
+        .slice(0, 3)
+        .map(line => `<p>${line.slice(0, 120)}${line.length > 120 ? '...' : ''}</p>`)
+        .join('');
+    }
+
     if (typeof section.content === 'string') {
       return `<p>${section.content.slice(0, 200)}${section.content.length > 200 ? '...' : ''}</p>`;
     }
-    
-    return '<p>Content coming soon...</p>';
+
+    return '';
   }
 
   calculateScriptDuration(script) {
@@ -811,6 +1298,14 @@ class AIVideoGenerator {
     return Math.max(30, Math.ceil((totalWords / 150) * 60));
   }
 
+  async resolveBgmTrack(options = {}, studioSettings = null) {
+    const candidate = options.bgmPath || process.env.BGM_TRACK_PATH || studioSettings?.bgmPath || null;
+    if (candidate && await this.isUsableAudioFile(candidate)) {
+      return candidate;
+    }
+    return null;
+  }
+
   async addAudioToVideo(videoPath, audioPath, outputPath, options = {}) {
     const hasRealAudio = await this.isUsableAudioFile(audioPath);
 
@@ -830,14 +1325,59 @@ class AIVideoGenerator {
       ? outputPath.replace(/\.mp4$/i, '_muxed.mp4')
       : outputPath;
 
+    const studioSettings = await this.getStudioMediaSettings();
     const videoInput = options.loopVideo ? ['-stream_loop', '-1', '-i', videoPath] : ['-i', videoPath];
-    await runFFmpeg(['-y', ...videoInput, '-i', audioPath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-shortest', muxPath]);
+    const bgmPath = options.disableBgm ? null : await this.resolveBgmTrack(options, studioSettings);
+    const captionsPath = options.burnCaptions && options.captionsPath ? options.captionsPath : null;
+    const bgmVolume = Math.min(0.6, Math.max(0.02, Number(options.bgmVolume ?? studioSettings.bgmVolume ?? 0.16)));
+    const useLoudnorm = isLoudnormEnabled(studioSettings.stored, options);
+    const loudnormFilter = buildLoudnormFilter(options);
+
+    if (bgmPath || captionsPath || useLoudnorm) {
+      const args = ['-y', ...videoInput, '-i', audioPath];
+      const filterParts = [];
+      let videoMap = '0:v:0';
+      let audioMap = '1:a:0';
+
+      if (bgmPath) {
+        args.push('-stream_loop', '-1', '-i', bgmPath);
+        // Sidechain-duck background music cleanly under narration, then master to -14 LUFS
+        const postMix = useLoudnorm ? loudnormFilter : 'alimiter=limit=0.95';
+        filterParts.push(
+          `[1:a]asplit=2[voice][sc]`,
+          `[2:a]volume=${bgmVolume.toFixed(2)}[music]`,
+          `[music][sc]sidechaincompress=threshold=0.03:ratio=6:attack=25:release=350[ducked]`,
+          `[voice][ducked]amix=inputs=2:duration=first:dropout_transition=2,${postMix}[aout]`
+        );
+        audioMap = '[aout]';
+      } else if (useLoudnorm) {
+        filterParts.push(`[1:a]${loudnormFilter}[aout]`);
+        audioMap = '[aout]';
+      }
+
+      if (captionsPath) {
+        const burnFilter = buildBurnFilter(captionsPath, options.captionStyle || studioSettings.captionStyle || 'clean-bottom');
+        filterParts.push(`[0:v]${burnFilter},format=yuv420p[vout]`);
+        videoMap = '[vout]';
+      }
+
+      args.push('-filter_complex', filterParts.join(';'), '-map', videoMap, '-map', audioMap);
+      if (captionsPath) {
+        args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21');
+      } else {
+        args.push('-c:v', 'copy');
+      }
+      args.push('-c:a', 'aac', '-b:a', '192k', '-shortest', muxPath);
+      await runFFmpeg(args);
+    } else {
+      await runFFmpeg(['-y', ...videoInput, '-i', audioPath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-shortest', muxPath]);
+    }
 
     if (muxPath !== outputPath) {
       await fs.rename(muxPath, outputPath);
     }
 
-    this.logger.info('Audio added to video successfully');
+    this.logger.info(bgmPath ? 'Audio + auto-ducked background music added to video successfully' : 'Audio added to video successfully');
     return outputPath;
   }
 
@@ -983,4 +1523,4 @@ class AIVideoGenerator {
   }
 }
 
-module.exports = { AIVideoGenerator };
+module.exports = { AIVideoGenerator, describeImageProviderError };
